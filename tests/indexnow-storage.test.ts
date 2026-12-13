@@ -7,8 +7,8 @@ import https from "node:https"
 import { Readable } from "node:stream"
 import test from "node:test"
 import { Pool } from "pg"
-import { siteById } from "../server/database.ts"
-import { disableIndexNow, runIndexNow } from "../server/indexnow-monitor.ts"
+import { importPages, siteById, summary } from "../server/database.ts"
+import { disableIndexNow, indexNowSummary, runIndexNow } from "../server/indexnow-monitor.ts"
 
 const postgres = { skip: !process.env.TEST_DATABASE_URL?.trim() }
 const host = "example.org"
@@ -32,7 +32,7 @@ async function fixture(t: test.TestContext) {
     }
   })
   await db.query("CREATE SCHEMA " + schema)
-  const key = randomUUID()
+  const key: string = randomUUID()
   process.env = { ...previous, DATABASE_URL: url.href, INDEXNOW_HOST: host, INDEXNOW_KEY: key }
   await db.query(await readFile(new URL("../db/schema.sql", import.meta.url), "utf8"))
   await db.query("INSERT INTO sites(property) VALUES ('sc-domain:example.org'),('sc-domain:example.net')")
@@ -207,5 +207,58 @@ test("Dos revisiones simultáneas de IndexNow producen un único envío", postgr
     resume.resolve()
   }
   assert.equal((await active)?.sent, 1)
+  assert.deepEqual(api.submissions, [[article]])
+})
+
+test("IndexNow evita referencias parciales y rechaza URLs de un segundo dominio", postgres, async (t) => {
+  const { db, site, api, activate, inspect } = await fixture(t)
+  api.pages.set(article, 503)
+  await assert.rejects(activate())
+  assert.equal((await indexNowSummary(db, site)).linked, false)
+  api.pages.set(article, "<h1>Guardada</h1>")
+  await activate()
+  await assert.rejects(activate())
+  api.urls.push("https://sub.example.org/otra")
+  await assert.rejects(inspect())
+  assert.equal(
+    api.requests.some((u) => u.includes("sub.example.org")),
+    false,
+  )
+  assert.ok((await indexNowSummary(db, site)).lastError)
+  api.urls.pop()
+  api.pages.set(article, "<h1>Actualizada</h1>")
+  assert.equal((await inspect())?.sent, 1)
+  assert.equal((await indexNowSummary(db, site)).lastError, null)
+  assert.deepEqual(api.submissions, [[article]])
+})
+
+test("IndexNow separa el inventario, respeta la pausa global y protege las huellas", postgres, async (t) => {
+  const { db, site, api, activate, automatic, inspect } = await fixture(t)
+  await activate()
+  await importPages(db, site, [article])
+  assert.equal((await db.query("SELECT 1 FROM engine_pages")).rowCount, 0)
+  await db.query("UPDATE sites SET enabled=false WHERE id=1")
+  await db.query("UPDATE engine_sites SET stats_attempted_at=now()-interval '1 day'")
+  api.requests.length = 0
+  api.pages.set(article, "<h1>Edición</h1>")
+  assert.equal(await automatic(), null)
+  assert.deepEqual(api.requests, [])
+  assert.equal((await inspect())?.receipt, 200)
+  const state = await summary(db, site.id)
+  assert.equal(state.indexNow.notification?.count, 1)
+  assert.equal(state.indexNow.pages, 2)
+  assert.equal(JSON.stringify(state).includes(api.key), false)
+  assert.equal(JSON.stringify(state).includes('"hashes"'), false)
+  assert.equal((await summary(db, 2)).indexNow.linked, false)
+  process.env.INDEXNOW_HOST = "other.example.org"
+  const changed = await indexNowSummary(db, site)
+  assert.equal(changed.compatible, false)
+  assert.equal(changed.host, host)
+  await assert.rejects(inspect())
+  await disableIndexNow(db, site)
+  process.env.INDEXNOW_HOST = host
+  api.pages.set(article, "<h1>Edición durante la pausa</h1>")
+  assert.equal((await activate())?.baseline, true)
+  assert.equal((await inspect())?.sent, 0)
   assert.deepEqual(api.submissions, [[article]])
 })

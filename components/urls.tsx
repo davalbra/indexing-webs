@@ -4,7 +4,12 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { useTable, type ColumnDef, type PaginationState } from "@tanstack/react-table"
 import { ChevronRight, Link2, ListFilter, RotateCw, TriangleAlert, X } from "lucide-react"
 import { Badge } from "@/components/reui/badge"
-import { DataGrid, dataGridFeatures, type DataGridFeatures } from "@/components/reui/data-grid/data-grid"
+import {
+  DataGrid,
+  dataGridFeatures,
+  useDataGrid,
+  type DataGridFeatures,
+} from "@/components/reui/data-grid/data-grid"
 import { DataGridTable } from "@/components/reui/data-grid/data-grid-table"
 import { DataGridPagination } from "@/components/reui/data-grid/data-grid-pagination"
 import { DataGridScrollArea } from "@/components/reui/data-grid/data-grid-scroll-area"
@@ -15,6 +20,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton"
 import { date, errorText, num, post } from "@/lib/client"
 import {
+  initialQuery,
   labels,
   type PageList,
   type PageQuery,
@@ -38,52 +44,75 @@ export function State({ status }: { status: Status }) {
   )
 }
 
+function Coverage({ page, compact = false }: { page: PageRow; compact?: boolean }) {
+  const result = page.error || page.coverage || (page.status === "pending" ? "Sin revisar" : "Sin datos")
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground" title={result}>
+      {page.error && (
+        <TriangleAlert className="size-4 shrink-0 text-destructive" aria-label="Error al consultar" />
+      )}
+      <span className={compact ? "line-clamp-3 text-xs wrap-anywhere" : "truncate"}>{result}</span>
+    </span>
+  )
+}
+
+function PageUrl({ page }: { page: PageRow }) {
+  const { props, table } = useDataGrid<PageRow>()
+  const compact = !table.getColumn("coverage")?.getIsVisible()
+  const { host, pathname, search } = new URL(page.url)
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <button
+        type="button"
+        className="flex w-full min-w-0 items-center gap-2 rounded-sm text-left font-medium transition-colors hover:text-primary"
+        title={page.url}
+        aria-label={`Ver detalle de ${page.url}`}
+        onClick={(event) => {
+          event.stopPropagation()
+          props.onRowClick?.(page)
+        }}
+      >
+        {!compact && <Link2 className="size-4 shrink-0 text-muted-foreground" />}
+        {/* Recorta el inicio y conserva el orden de los caracteres de la URL. */}
+        <span className="min-w-0 truncate" dir="rtl">
+          <bdi dir="ltr">
+            {(!compact || pathname === "/") && <span className="text-muted-foreground">{host}</span>}
+            {pathname}
+            {search}
+          </bdi>
+        </span>
+      </button>
+      {compact && <Coverage page={page} compact />}
+    </div>
+  )
+}
+
 const columns: ColumnDef<DataGridFeatures, PageRow>[] = [
   {
     accessorKey: "url",
     header: "URL",
-    minSize: 135,
-    meta: { autoSize: true, skeleton: <Skeleton className="h-4 w-52" /> },
-    cell: ({ row }) => (
-      <button
-        className="flex w-full min-w-0 items-center gap-2 text-left font-medium transition-colors hover:text-primary"
-        title={row.original.url}
-      >
-        <Link2 className="size-4 shrink-0 text-muted-foreground" />
-        <span className="truncate">{row.original.url.replace(/^https?:\/\//, "")}</span>
-      </button>
-    ),
+    size: 120,
+    meta: { fillWidth: true, skeleton: <Skeleton className="h-4 w-52 max-w-full" /> },
+    cell: ({ row }) => <PageUrl page={row.original} />,
   },
   {
     accessorKey: "status",
     header: "Estado",
-    size: 128,
+    size: 136,
     meta: { skeleton: <Skeleton className="h-5 w-20" /> },
     cell: ({ row }) => <State status={row.original.status} />,
   },
   {
     accessorKey: "coverage",
     header: "Resultado de Google",
-    size: 260,
+    size: 300,
     meta: { skeleton: <Skeleton className="h-4 w-32" /> },
-    cell: ({ row: { original: p } }) => (
-      <span
-        className="flex min-w-0 items-center gap-1.5 text-muted-foreground"
-        title={p.error || p.coverage || ""}
-      >
-        {p.error && (
-          <TriangleAlert className="size-4 shrink-0 text-destructive" aria-label="Error al consultar" />
-        )}
-        <span className="truncate">
-          {p.error || p.coverage || (p.status === "pending" ? "Sin revisar" : "Sin datos")}
-        </span>
-      </span>
-    ),
+    cell: ({ row }) => <Coverage page={row.original} />,
   },
   {
     accessorKey: "lastCrawl",
     header: "Último rastreo",
-    size: 165,
+    size: 144,
     meta: { skeleton: <Skeleton className="h-4 w-24" /> },
     cell: ({ row }) => (
       <span className="text-muted-foreground tabular-nums" title={date(row.original.lastCrawl)}>
@@ -133,42 +162,58 @@ function viewport() {
 export function Urls({
   summary,
   initialFilter,
+  initialCoverage,
+  initialPages,
+  busy,
   openPage,
   add,
 }: {
   summary: Summary
   initialFilter: PageQuery["status"]
+  initialCoverage?: string
+  initialPages?: PageList
+  busy?: boolean
   openPage: (id: number) => void
   add: () => void
 }) {
-  const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 10 })
+  const [pagination, setPagination] = useState<PaginationState>({
+    pageIndex: 0,
+    pageSize: initialQuery.limit,
+  })
   const [search, setSearch] = useState("")
   const [filter, setFilter] = useState(initialFilter)
-  const [retry, setRetry] = useState(0)
+  const [coverage, setCoverage] = useState(initialCoverage)
+
   const query = useMemo(
     () => ({
       search: search.trim(),
       status: filter,
+      ...(coverage ? { coverage } : {}),
       offset: pagination.pageIndex * pagination.pageSize,
       limit: pagination.pageSize,
     }),
-    [search, filter, pagination],
+    [search, filter, coverage, pagination],
   )
   const [response, setResponse] = useState<{
     query: PageQuery
     summary: Summary
     list?: PageList
     error?: string
-  }>()
+  } | undefined>(() =>
+    initialPages && initialFilter === "all" && !initialCoverage
+      ? { query, summary, list: initialPages }
+      : undefined,
+  )
+  const result = response?.query === query && response?.summary === summary ? response : undefined
 
   useEffect(() => {
-    if (!summary.site) return
-    let ignore = false
+    if (!summary.site || result) return
+    const controller = new AbortController()
     const timer = setTimeout(
       () => {
-        post<PageList>("pages", { ...query, siteId: summary.site?.id })
+        post<PageList>("pages", { ...query, siteId: summary.site?.id }, controller.signal)
           .then((list) => {
-            if (ignore) return
+            if (controller.signal.aborted) return
             if (!list.rows.length && query.offset > 0) {
               setPagination({ pageIndex: 0, pageSize: query.limit })
               return
@@ -176,24 +221,25 @@ export function Urls({
             setResponse({ query, summary, list })
           })
           .catch((error) => {
-            if (!ignore) setResponse({ query, summary, error: errorText(error) })
+            if (!controller.signal.aborted) setResponse({ query, summary, error: errorText(error) })
           })
       },
       query.search ? 250 : 0,
     )
     return () => {
-      ignore = true
+      controller.abort()
       clearTimeout(timer)
     }
-  }, [summary, query, retry])
+  }, [summary, query, result])
 
-  const result = response?.query === query && response?.summary === summary ? response : undefined
-  const list = result?.list
-  const active = !!search || filter !== "all"
+  // Al revisar el mismo conjunto conserva la tabla hasta recibir los datos actualizados.
+  const list = response?.query === query ? response.list : undefined
+  const active = !!search || filter !== "all" || !!coverage
   const reset = () => setPagination((p) => ({ ...p, pageIndex: 0 }))
   const clear = () => {
     setFilter("all")
     setSearch("")
+    setCoverage(undefined)
     reset()
   }
   const count = list?.count ?? response?.list?.count ?? 0
@@ -206,6 +252,8 @@ export function Urls({
     features: dataGridFeatures,
     columns,
     data: list?.rows ?? [],
+    // ReUI usa la medición de columnas para fillWidth, sin ajuste manual.
+    enableColumnResizing: false,
     manualPagination: true,
     rowCount: count,
     getRowId: (row: PageRow) => String(row.id),
@@ -219,7 +267,7 @@ export function Urls({
       isLoading={!list && !result?.error}
       i18n={i18n}
       onRowClick={(row) => openPage(row.id)}
-      tableLayout={{ headerBackground: true }}
+      tableLayout={{ headerBackground: true, columnsResizable: true }}
       emptyMessage={
         <div className="flex flex-col items-center gap-3 py-6">
           <p>
@@ -232,21 +280,20 @@ export function Urls({
               variant="outline"
               onClick={() => {
                 setResponse(undefined)
-                setRetry((v) => v + 1)
               }}
             >
               <RotateCw />
               Reintentar
             </Button>
           ) : (
-            <Button size="sm" variant="outline" onClick={active ? clear : add}>
+            <Button size="sm" variant="outline" onClick={active ? clear : add} disabled={!active && busy}>
               {active ? "Limpiar filtros" : "Añadir URLs"}
             </Button>
           )}
         </div>
       }
     >
-      <Card>
+      <Card className="min-w-0">
         <CardHeader className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle className="flex items-center gap-2">
             URLs monitoreadas{" "}
@@ -254,9 +301,9 @@ export function Urls({
               {num(count)}
             </Badge>
           </CardTitle>
-          <div className="flex flex-wrap items-center gap-2 max-sm:w-full">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
             <Input
-              className="w-56 max-sm:w-32 max-sm:flex-1"
+              className="w-56 max-sm:w-full"
               type="search"
               placeholder="Buscar URL…"
               value={search}
@@ -270,10 +317,11 @@ export function Urls({
               value={filter}
               onValueChange={(s) => {
                 setFilter(s as PageQuery["status"])
+                setCoverage(undefined)
                 reset()
               }}
             >
-              <SelectTrigger aria-label="Filtrar por estado">
+              <SelectTrigger className="max-sm:flex-1" aria-label="Filtrar por estado">
                 <ListFilter />
                 <SelectValue />
               </SelectTrigger>
@@ -291,6 +339,28 @@ export function Urls({
               </Button>
             )}
           </div>
+          {coverage && (
+            <div className="w-full min-w-0">
+              <Badge
+                asChild
+                variant="secondary"
+                radius="full"
+                className="h-auto max-w-full gap-2 px-3 py-1.5"
+              >
+                <button
+                  type="button"
+                  aria-label={`Quitar filtro de resultado de Google ${coverage}`}
+                  onClick={() => {
+                    setCoverage(undefined)
+                    reset()
+                  }}
+                >
+                  <span className="text-left whitespace-normal wrap-anywhere">{coverage}</span>
+                  <X />
+                </button>
+              </Badge>
+            </div>
+          )}
         </CardHeader>
         <CardContent className="border-t p-0">
           <DataGridScrollArea>
@@ -298,7 +368,11 @@ export function Urls({
           </DataGridScrollArea>
         </CardContent>
         <CardFooter>
-          <DataGridPagination sizes={[10, 25, 50]} />
+          <DataGridPagination
+            sizes={[10, 25, 50]}
+            moreLimit={layout === "mobile" ? 3 : 5}
+            className="min-w-0 [&>div]:max-w-full"
+          />
         </CardFooter>
       </Card>
     </DataGrid>

@@ -1,4 +1,16 @@
-import type { Inspection } from "../server/google.ts"
+export type Inspection = {
+  verdict: string
+  coverageState: string
+  lastCrawlTime?: string
+  robotsTxtState?: string
+  indexingState?: string
+  pageFetchState?: string
+  googleCanonical?: string
+  userCanonical?: string
+  crawledAs?: string
+  inspectionResultLink?: string
+  sitemap?: string[]
+}
 
 export type Status = "indexed" | "excluded" | "pending" | "unknown"
 export type Counts = Record<Status, number>
@@ -30,6 +42,8 @@ export type Summary = {
   sites: Site[]
   site: Site | null
   counts: Counts
+  exclusions: { coverage: string; count: number }[]
+  errors: number
   series: (Counts & { day: string })[]
   changes: Change[]
   lastCheck: string | null
@@ -37,12 +51,38 @@ export type Summary = {
 }
 export type PageQuery = {
   search: string
+  coverage?: string
   status: Status | "all" | "unconfirmed" | "errors"
   offset: number
   limit: number
 }
 export type PageList = { rows: PageRow[]; count: number }
-export type Report = { checked: number; errors: number; changes: number; remaining: number; message?: string }
+export const initialQuery = { status: "all", search: "", offset: 0, limit: 10 } as const
+export type SearchPage = { url: string; clicks: number; impressions: number }
+export type Sources = {
+  startDate: string
+  endDate: string
+  sitemaps: string[]
+  pages: SearchPage[]
+  tracked: number
+  sitemapError?: string
+  pageError?: string
+  reconnect: boolean
+}
+export type ImportKind = "manual" | "sitemap" | "xml"
+export type Preview = { urls: string[]; available: number; duplicates: number; rejected: number }
+export type ImportResult = { added: number; duplicates: number; rejected: number }
+export const googleLimits = { perMinute: 600, perDay: 2_000 } as const
+export const firstBatchSize = 50
+export const maxRequestBytes = 4_000_000
+export type Report = {
+  checked: number
+  errors: number
+  changes: number
+  remaining: number
+  message?: string
+  reconnect?: boolean
+}
 export const labels = {
   indexed: "Indexada",
   excluded: "Sin indexar",
@@ -51,5 +91,9 @@ export const labels = {
 }
 export const total = (c: Counts) => c.indexed + c.excluded + c.unknown + c.pending
 export const siteName = (p: string) => p.replace(/^sc-domain:|^https?:\/\//, "").replace(/\/$/, "")
+export const propertyType = (property: string) =>
+  property.startsWith("sc-domain:")
+    ? "Dominio y subdominios"
+    : "Prefijo de URL · " + new URL(property).protocol.replace(":", "").toUpperCase()
 export const timeZone = "America/Guayaquil"
 export const calendarDay = (date: Date) => new Intl.DateTimeFormat("sv-SE", { timeZone }).format(date)

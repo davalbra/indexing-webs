@@ -61,10 +61,15 @@ function sitemapUrl(input: string, belongs: (url: string) => boolean): string {
   return url.href
 }
 
-export async function readSitemap(url: string, belongs: (url: string) => boolean): Promise<string[]> {
+export async function readSitemap(
+  url: string,
+  belongs: (url: string) => boolean,
+  signal?: AbortSignal,
+): Promise<string[]> {
   const files = new Set([sitemapUrl(url, belongs)])
   const pages = new Set<string>()
-  const deadline = AbortSignal.timeout(30_000)
+  const timeout = AbortSignal.timeout(30_000)
+  const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout
   let remaining = MAX_TOTAL_BYTES
   // Set visita también los enlaces que se añaden al recorrer cada índice.
   for (const file of files) {

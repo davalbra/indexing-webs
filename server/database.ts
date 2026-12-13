@@ -2,7 +2,9 @@ import { Pool, type PoolClient } from "pg"
 import { attachDatabasePool } from "@vercel/functions"
 import { GoogleConsole, googleEngine, GoogleError } from "./google.ts"
 import { InputError, seal, settings, unseal } from "./security.ts"
-import { bingSummary, syncEnginePages } from "./bing-store.ts"
+import { bingSummary } from "./bing-store.ts"
+import { syncEnginePages } from "./engine-store.ts"
+import { yandexSummary } from "./yandex-store.ts"
 import { snapshot } from "./snapshot.ts"
 import { collect } from "./urls.ts"
 import type { Counts, History, PageList, PageQuery, Site, Summary } from "../shared/model.ts"
@@ -52,10 +54,15 @@ const reason = "coalesce(nullif(p.detail->>'coverageState', ''), 'Google no indi
 const pageFields = `p.id, p.url, p.status, p.checked_at AS "checkedAt", p.detail->>'lastCrawlTime' AS "lastCrawl",
   p.detail->>'coverageState' AS coverage, p.last_error AS error,
   CASE WHEN b.id IS NOT NULL THEN jsonb_build_object('checkedAt',b.checked_at,
-    'detail',b.detail,'error',b.last_error,'performance',b.performance) END AS bing`
+    'detail',b.detail,'error',b.last_error,'performance',b.performance) END AS bing,
+  CASE WHEN y.id IS NOT NULL THEN jsonb_build_object('checkedAt',y.checked_at,
+    'detail',y.detail,'error',y.last_error,'status',y.status) END AS yandex`
+const yandexJoin = `LEFT JOIN engine_sites ys ON ys.site_id=p.site_id AND ys.engine='yandex' AND ys.linked
+  LEFT JOIN engine_pages y ON y.site_id=ys.id AND y.page_id=p.id`
 const pageSource = `FROM pages p
   LEFT JOIN engine_sites e ON e.site_id=p.site_id AND e.engine='bing' AND e.linked
-  LEFT JOIN engine_pages b ON b.site_id=e.id AND b.page_id=p.id`
+  LEFT JOIN engine_pages b ON b.site_id=e.id AND b.page_id=p.id
+  ${yandexJoin}`
 
 export async function siteById(db: Pool, id: number) {
   const { rows } = await db.query<Site>(`SELECT ${siteFields} FROM sites WHERE id=$1`, [id])
@@ -71,6 +78,7 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
     return {
       ...base,
       bing: await bingSummary(db),
+      yandex: await yandexSummary(db),
       counts: { indexed: 0, excluded: 0, unknown: 0, pending: 0 },
       exclusions: [],
       errors: 0,
@@ -80,7 +88,7 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
       used: 0,
     }
   const args = [site.id]
-  const [counts, history, changes, last, bing] = await Promise.all([
+  const [counts, history, changes, last, bing, yandex] = await Promise.all([
     db.query<{ status: keyof Counts; count: number; errors: number; coverage: string | null }>(
       `SELECT status, count(*)::int AS count, count(last_error)::int AS errors,
         CASE WHEN status='excluded' THEN ${reason} END AS coverage
@@ -104,6 +112,7 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
       args,
     ),
     bingSummary(db, site.id),
+    yandexSummary(db, site.id),
   ])
   const current: Counts = { indexed: 0, excluded: 0, unknown: 0, pending: 0 }
   const exclusions: Summary["exclusions"] = []
@@ -116,6 +125,7 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
   return {
     ...base,
     bing,
+    yandex,
     counts: current,
     exclusions,
     errors,
@@ -129,17 +139,18 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
 export async function listPages(db: Pool, siteId: number, q: PageQuery): Promise<PageList> {
   const filter = `WHERE p.site_id=$1 AND strpos(lower(p.url),lower($2))>0
     AND ($3='all' OR p.status=$3 OR ($3='unconfirmed' AND p.status IN ('pending','unknown')) OR ($3='errors' AND p.last_error IS NOT NULL))
-    AND ($4::text IS NULL OR ${reason}=$4)`
+    AND ($4::text IS NULL OR ${reason}=$4)
+    AND ($5::text IS NULL OR y.status=$5 OR ($5='outside' AND ys.id IS NOT NULL AND y.id IS NULL))`
   const order =
     q.order === "position" ? "(b.performance->>'position')::float ASC NULLS LAST, p.id DESC" : "p.id DESC"
-  const args = [siteId, q.search, q.status, q.coverage ?? null]
+  const args = [siteId, q.search, q.status, q.coverage ?? null, q.yandexStatus ?? null]
   const [list, count] = await Promise.all([
-    db.query(`SELECT ${pageFields} ${pageSource} ${filter} ORDER BY ${order} LIMIT $5 OFFSET $6`, [
+    db.query(`SELECT ${pageFields} ${pageSource} ${filter} ORDER BY ${order} LIMIT $6 OFFSET $7`, [
       ...args,
       q.limit,
       q.offset,
     ]),
-    db.query(`SELECT count(*)::int AS n FROM pages p ${filter}`, args),
+    db.query(`SELECT count(*)::int AS n FROM pages p ${yandexJoin} ${filter}`, args),
   ])
   return { rows: list.rows, count: count.rows[0].n }
 }
@@ -157,18 +168,20 @@ export async function history(db: Pool, siteId: number, pageId: number): Promise
   const { rows } = await db.query(
     `SELECT ${pageFields}, p.detail,
       ARRAY(SELECT jsonb_build_object('date',i.checked_at,'coverage',i.detail->>'coverageState')
-        FROM engine_inspections i WHERE i.page_id=b.id ORDER BY i.checked_at DESC, i.id DESC LIMIT 30) AS "bingEntries"
+        FROM engine_inspections i WHERE i.page_id=b.id ORDER BY i.checked_at DESC, i.id DESC LIMIT 30) AS "bingEntries",
+      ARRAY(SELECT jsonb_build_object('date',i.checked_at,'status',i.status,'coverage',i.detail->>'coverageState')
+        FROM engine_inspections i WHERE i.page_id=y.id ORDER BY i.checked_at DESC, i.id DESC LIMIT 30) AS "yandexEntries"
     ${pageSource} WHERE p.site_id=$1 AND p.id=$2`,
     [siteId, pageId],
   )
   if (!rows.length) throw new InputError("La URL ya no está en el monitor.")
-  const { detail, bingEntries, ...page } = rows[0]
+  const { detail, bingEntries, yandexEntries, ...page } = rows[0]
   const entries = await db.query(
     `SELECT checked_at AS date, status, detail->>'coverageState' AS coverage
     FROM inspections WHERE page_id=$1 ORDER BY checked_at DESC, id DESC LIMIT 30`,
     [pageId],
   )
-  return { page, detail, entries: entries.rows, bingEntries }
+  return { page, detail, entries: entries.rows, bingEntries, yandexEntries }
 }
 
 async function editPages<T>(db: Pool, siteId: number, edit: (client: PoolClient) => Promise<T>) {

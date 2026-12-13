@@ -15,7 +15,7 @@ import {
   summary,
 } from "../server/database.ts"
 import { runChecks } from "../server/monitor.ts"
-import { GoogleError } from "../server/google.ts"
+import { googleEngine, GoogleError } from "../server/google.ts"
 
 const domain = "sc-domain:example.org"
 test("restringe dominios y prefijos, preserva parámetros y elimina fragmentos y duplicados", () => {
@@ -144,14 +144,24 @@ test(
     await assert.rejects(history(db, 2, pageId), InputError)
     await assert.rejects(removePage(db, 2, pageId), InputError)
     const options = { siteId: 1 }
-    await runChecks(db, { inspect: async () => ({ verdict: "PASS", coverageState: "Indexada" }) }, options)
     await runChecks(
       db,
-      { inspect: async () => ({ verdict: "NEUTRAL", coverageState: "Excluida" }) },
+      googleEngine({ inspect: async () => ({ verdict: "PASS", coverageState: "Indexada" }) }),
+      options,
+    )
+    await runChecks(
+      db,
+      googleEngine({ inspect: async () => ({ verdict: "NEUTRAL", coverageState: "Excluida" }) }),
       { ...options, urlId: pageId },
     )
     const current = await summary(db, 1)
     assert.deepEqual(current.counts, { indexed: 1, excluded: 1, pending: 0, unknown: 0 })
+    assert.deepEqual(current.exclusions, [{ coverage: "Excluida", count: 1 }])
+    assert.equal(current.errors, 0)
+    const filtered = await listPages(db, 1, { ...query, status: "excluded", coverage: "Excluida" })
+    assert.equal(filtered.count, 1)
+    assert.equal(filtered.rows[0].url, b)
+    assert.equal((await listPages(db, 1, { ...query, coverage: "Otro motivo" })).count, 0)
     assert.equal(current.changes[0].url, b)
     assert.equal(current.series.length, 1)
     assert.equal(current.series[0].indexed, 1)

@@ -2,6 +2,8 @@ export type Inspection = {
   verdict: string
   coverageState: string
   lastCrawlTime?: string
+  discoveryTime?: string
+  httpStatus?: number
   robotsTxtState?: string
   indexingState?: string
   pageFetchState?: string
@@ -15,6 +17,31 @@ export type Inspection = {
 export type Status = "indexed" | "excluded" | "pending" | "unknown"
 export type Counts = Record<Status, number>
 export type Site = { id: number; property: string; enabled: boolean; lastError: string | null }
+export type BingChoice = { property: string; eligible: number; inUse: boolean }
+export type BingPerformance = {
+  date: string
+  position: number | null
+  impressions: number
+  clicks: number
+}
+export type BingSite = {
+  property: string
+  eligible: number
+  pending: number
+  crawled: number
+  errors: number
+  used: number
+  lastCheck: string | null
+  lastError: string | null
+  statsError: string | null
+  index: { date: string; inIndex: number } | null
+}
+export type BingPage = {
+  checkedAt: string | null
+  detail: Inspection | null
+  error: string | null
+  performance: BingPerformance | null
+}
 export type PageRow = {
   id: number
   url: string
@@ -23,6 +50,7 @@ export type PageRow = {
   lastCrawl: string | null
   coverage: string | null
   error: string | null
+  bing: BingPage | null
 }
 export type Change = {
   id: number
@@ -37,10 +65,12 @@ export type History = {
   page: PageRow
   detail: Inspection | null
   entries: { date: string; status: Status; coverage: string }[]
+  bingEntries: { date: string; coverage: string }[]
 }
 export type Summary = {
   sites: Site[]
   site: Site | null
+  bing: { connected: boolean; site: BingSite | null }
   counts: Counts
   exclusions: { coverage: string; count: number }[]
   errors: number
@@ -51,6 +81,7 @@ export type Summary = {
 }
 export type PageQuery = {
   search: string
+  order?: "position"
   coverage?: string
   status: Status | "all" | "unconfirmed" | "errors"
   offset: number
@@ -73,6 +104,8 @@ export type ImportKind = "manual" | "sitemap" | "xml"
 export type Preview = { urls: string[]; available: number; duplicates: number; rejected: number }
 export type ImportResult = { added: number; duplicates: number; rejected: number }
 export const googleLimits = { perMinute: 600, perDay: 2_000 } as const
+// Presupuesto propio de Indexa para las inspecciones por propiedad de Bing.
+export const bingLimits = { perMinute: 60, perDay: 1_000 } as const
 export const firstBatchSize = 50
 export const maxRequestBytes = 4_000_000
 export type Report = {
@@ -82,6 +115,7 @@ export type Report = {
   remaining: number
   message?: string
   reconnect?: boolean
+  throttled?: boolean
 }
 export const labels = {
   indexed: "Indexada",

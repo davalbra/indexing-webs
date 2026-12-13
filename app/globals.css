@@ -1,0 +1,135 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --destructive-foreground: var(--color-red-800);
+  --success: var(--color-emerald-500);
+  --success-foreground: var(--color-emerald-900);
+  --info: var(--color-violet-500);
+  --info-foreground: var(--color-violet-900);
+  --warning: var(--color-yellow-500);
+  --warning-foreground: var(--color-yellow-900);
+  --invert: var(--color-zinc-900);
+  --invert-foreground: var(--color-zinc-50);
+}
+
+.dark {
+  --destructive-foreground: var(--color-red-600);
+  --success: var(--color-emerald-500);
+  --success-foreground: var(--color-emerald-600);
+  --info: var(--color-violet-500);
+  --info-foreground: var(--color-violet-600);
+  --warning: var(--color-yellow-500);
+  --warning-foreground: var(--color-yellow-600);
+  --invert: var(--color-zinc-700);
+  --invert-foreground: var(--color-zinc-50);
+}
+
+@theme inline {
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-invert: var(--invert);
+  --color-invert-foreground: var(--invert-foreground);
+}
+
+:root {
+  --background: #fff;
+  --foreground: #171a2c;
+  --canvas: #f6f7fb;
+  --card: var(--background);
+  --card-foreground: var(--foreground);
+  --popover: var(--background);
+  --popover-foreground: var(--foreground);
+  --primary: #6549e9;
+  --primary-foreground: white;
+  --secondary: #f1f2f7;
+  --secondary-foreground: #444b62;
+  --muted: #f6f7fa;
+  --muted-foreground: #656d82;
+  --accent: #efedff;
+  --accent-foreground: #563cce;
+  --destructive: #e54661;
+  --destructive-foreground: #b42346;
+  --border: #e5e7ef;
+  --input: #dadde6;
+  --ring: #9581fa;
+  --radius: 0.65rem;
+  --chart-total: #7354ee;
+  --chart-indexed: #11b38a;
+  --chart-excluded: #f36c7e;
+  --chart-pending: #f7b64d;
+  --success-foreground: #047455;
+  --warning-foreground: #955208;
+}
+.dark {
+  --background: #191c28;
+  --canvas: #11131d;
+  --foreground: #f7f8ff;
+  --primary: #b8a8ff;
+  --primary-foreground: #181036;
+  --secondary: #303447;
+  --secondary-foreground: #daddee;
+  --muted: #232736;
+  --muted-foreground: #aeb6cc;
+  --accent: #322853;
+  --accent-foreground: #c9beff;
+  --destructive: #ff8da3;
+  --success: #50deb3;
+  --warning: #ffcb67;
+  --info: #b8a8ff;
+  --border: #343747;
+  --input: #484c62;
+  --chart-total: #a794ff;
+  --chart-indexed: #36d7ab;
+  --chart-excluded: #fc8899;
+}
+@theme inline {
+  --font-sans: "Inter Variable", sans-serif;
+  --color-canvas: var(--canvas);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-canvas text-sm text-foreground font-sans antialiased;
+  }
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+  button:focus-visible,
+  a:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+  }
+}

@@ -15,6 +15,7 @@ type YandexReport = {
 const messages = {
   auth: "Yandex rechazó el token OAuth. Revisa la configuración del servidor.",
   permission: "Comprueba que tienes acceso al sitio verificado en Yandex Webmaster.",
+  notReady: "Yandex está preparando los datos del sitio.",
   quota: "Yandex ha limitado las consultas. Inténtalo más tarde.",
   temporary: "No se pudo consultar Yandex. Inténtalo de nuevo más tarde.",
   invalid: "Revisa el sitio de Yandex y las URLs de la consulta.",
@@ -35,6 +36,7 @@ function failure(status: number, code: unknown) {
     return new YandexError("quota")
   if (status === 401 || code === "INVALID_OAUTH_TOKEN" || code === "INVALID_USER_ID")
     return new YandexError("auth")
+  if (status === 404 && code === "HOST_NOT_LOADED") return new YandexError("notReady")
   if (
     status === 403 ||
     code === "ACCESS_FORBIDDEN" ||

@@ -187,6 +187,24 @@ test("Yandex conserva datos parciales y distingue errores de páginas y totales"
   await assert.rejects(api.report(site, [site]), { kind: "temporary" })
 })
 
+test("Yandex distingue un sitio recién verificado de un recurso inexistente", async (t) => {
+  const { api, calls } = fixture(
+    t,
+    user,
+    hosts,
+    Response.json({ error_code: "HOST_NOT_LOADED", error_message: token }, { status: 404 }),
+    Response.json({ error_code: "HOST_NOT_FOUND" }, { status: 404 }),
+  )
+  await assert.rejects(api.report(site, [site]), (error: unknown) => {
+    assert.ok(error instanceof YandexError)
+    assert.equal(error.kind, "notReady")
+    assert.doesNotMatch(error.message, /private-/)
+    return true
+  })
+  assert.equal(calls.length, 3)
+  await assert.rejects(api.report(site, [site]), { kind: "permission" })
+})
+
 test("Yandex bloquea entradas inválidas y propaga cancelaciones sin exponer secretos", async (t) => {
   assert.throws(() => new YandexWebmaster(""), { kind: "auth" })
   assert.throws(() => new YandexWebmaster("token\nprivate-"), { kind: "auth" })

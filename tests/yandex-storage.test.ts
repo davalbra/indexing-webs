@@ -61,6 +61,7 @@ async function fixture(t: test.TestContext) {
   await db.query("INSERT INTO sites(property) VALUES ('sc-domain:example.org'),($1),($2)", [www, root])
   const site = await siteById(db, 1)
   const api = {
+    awaitingData: false,
     fail: false,
     failImportant: false,
     searchable: true as boolean | null,
@@ -87,6 +88,8 @@ async function fixture(t: test.TestContext) {
     assert.ok(path.startsWith(prefix))
     const report = path.slice(prefix.length)
     api.requests.push(report)
+    if (api.awaitingData)
+      return Response.json({ error_code: "HOST_NOT_LOADED", error_message: token }, { status: 404 })
     if (api.fail) return Response.json({ error_message: token }, { status: 503 })
     switch (report) {
       case "summary":
@@ -150,6 +153,50 @@ test("Yandex requiere el token privado y un origen verificado compatible y libre
   delete process.env.YANDEX_WEBMASTER_TOKEN
   assert.equal(await runYandexChecks(db, { automatic: true }), null)
   assert.deepEqual((await summary(db, site.id)).yandex, { configured: false, site: current.yandex.site })
+})
+
+test("Yandex espera los informes sin inventar veredictos ni borrar el historial", postgres, async (t) => {
+  const { db, site, api } = await fixture(t)
+  const siteId = site.id
+  const current = async () => (await summary(db, siteId)).yandex.site
+  const inspect = () => runYandexChecks(db, { siteId })
+  await importPages(db, site, [article])
+  await linkYandex(db, site, root)
+  api.awaitingData = true
+  assert.deepEqual(await runYandexChecks(db, { automatic: true }), {
+    checked: 0,
+    changes: 0,
+    remaining: 1,
+    errors: 0,
+    awaitingData: true,
+  })
+  await runYandexChecks(db, { automatic: true })
+  assert.deepEqual(api.requests, ["important-urls"])
+  const waiting = await current()
+  assert.ok(waiting?.awaitingData)
+  assert.equal(waiting.lastError, null)
+  assert.equal(waiting.statsError, null)
+  assert.equal(waiting.lastCheck, null)
+  assert.equal(waiting.pending, 1)
+  assert.deepEqual((await history(db, siteId, 1)).yandexEntries, [])
+
+  api.awaitingData = false
+  assert.equal((await inspect())?.checked, 1)
+  const ready = await current()
+  assert.equal(ready?.awaitingData, false)
+  assert.equal(ready.indexed, 1)
+  const entries = (await history(db, siteId, 1)).yandexEntries
+  assert.equal(entries.length, 1)
+  api.awaitingData = true
+  await inspect()
+  assert.deepEqual(await current(), { ...ready, awaitingData: true })
+  assert.deepEqual((await history(db, siteId, 1)).yandexEntries, entries)
+
+  api.awaitingData = false
+  api.fail = true
+  assert.equal((await inspect())?.errors, 1)
+  assert.equal((await current())?.awaitingData, false)
+  assert.ok((await current())?.lastError)
 })
 
 test("Yandex revisa en bloque una vez al día y recupera el historial al revincular", postgres, async (t) => {

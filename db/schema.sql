@@ -59,12 +59,6 @@ CREATE TABLE IF NOT EXISTS daily (
 
 -- Los motores adicionales comparten el inventario de páginas, pero nunca los
 -- intentos, la cuota ni los veredictos de la propiedad de Search Console.
-CREATE TABLE IF NOT EXISTS engine_connections (
-  engine text PRIMARY KEY,
-  encrypted_token text NOT NULL,
-  connected_at timestamptz NOT NULL DEFAULT now()
-);
-
 CREATE TABLE IF NOT EXISTS engine_sites (
   id serial PRIMARY KEY,
   site_id integer NOT NULL REFERENCES sites ON DELETE CASCADE,

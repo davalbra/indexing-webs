@@ -41,6 +41,7 @@ import {
   siteName,
   total,
   type ImportResult,
+  type IndexNowReport,
   type PageList,
   type PageQuery,
   type Report,
@@ -48,6 +49,8 @@ import {
 } from "@/shared/model"
 import { GoogleMark } from "./google-mark"
 import { BingOverview } from "./bing"
+import { BraveOverview, BraveSettings } from "./brave"
+import { IndexNowOverview, IndexNowSettings } from "./indexnow"
 import { EngineSettings } from "./engine-settings"
 import { YandexOverview } from "./yandex"
 import { Overview } from "./overview"
@@ -119,9 +122,9 @@ export function Dashboard({
   const [modal, setModal] = useState<Modal>(null)
   const [filter, setFilter] = useState<PageQuery["status"]>("all")
   const [coverage, setCoverage] = useState<string>()
-  const [action, setAction] = useState<"select" | "import" | "check" | "bing" | "yandex" | "save" | null>(
-    null,
-  )
+  const [action, setAction] = useState<
+    "select" | "import" | "check" | "bing" | "yandex" | "indexnow" | "save" | null
+  >(null)
   const busy = !!action
   const [problem, setProblem] = useState("")
   const { theme, setTheme } = useTheme()
@@ -150,7 +153,7 @@ export function Dashboard({
     window.scrollTo(0, 0)
   }
   const add = () => setModal(site ? "add" : "property")
-  function configure(engine: "bing" | "yandex") {
+  function configure(engine: "bing" | "yandex" | "brave" | "indexnow") {
     show("settings")
     window.requestAnimationFrame(() => document.getElementById(engine + "-settings")?.scrollIntoView())
   }
@@ -259,6 +262,44 @@ export function Dashboard({
   }
   function inspectBing(pageId?: number) {
     void perform(() => runInspection(pageId, false, "bing"))
+  }
+  function notifyChanges(operation: "enable" | "disable" | "check") {
+    if (!site) return
+    void perform(async () => {
+      setAction("indexnow")
+      try {
+        if (operation === "disable") {
+          await post("indexnow-disable", { siteId: site.id })
+          toast.success("IndexNow en pausa")
+          return
+        }
+        const result = await post<IndexNowReport>("indexnow-" + operation, { siteId: site.id })
+        const description = [
+          `${num(result.checked)} revisadas`,
+          `${num(result.sent)} enviadas`,
+          result.skipped && `${num(result.skipped)} sin confirmar`,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+        if (result.skipped) toast.warning("Revisión parcial de IndexNow", { description })
+        else if (result.baseline) toast.success("IndexNow activado", { description })
+        else if (result.receipt === 202)
+          toast.info("Envío recibido, clave pendiente de validación", { description })
+        else
+          toast.success(result.sent ? "IndexNow aceptó el envío" : "Sin cambios que notificar", {
+            description,
+          })
+      } finally {
+        await refresh()
+      }
+    })
+  }
+  const indexNowProps = {
+    site,
+    info: data.indexNow,
+    busy,
+    running: action === "indexnow",
+    run: notifyChanges,
   }
   const submit: ImportProps["submit"] = async (kind, input, review) => {
     if (!site || busy) throw new Error("Hay otra operación en curso.")
@@ -559,6 +600,8 @@ export function Dashboard({
                 refresh={refresh}
               />
             ))}
+            <IndexNowSettings {...indexNowProps} />
+            <BraveSettings configured={data.braveConfigured} />
             <Card className="md:col-span-2">
               <CardHeader>
                 <CardTitle>Cómo leer el monitor</CardTitle>
@@ -626,6 +669,16 @@ export function Dashboard({
                   inspect={() => void perform(() => runInspection(undefined, false, "yandex"))}
                   configure={() => configure("yandex")}
                 />
+                <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+                  <IndexNowOverview {...indexNowProps} configure={() => configure("indexnow")} />
+                  <BraveOverview
+                    key={site.id}
+                    site={site}
+                    busy={busy}
+                    configured={data.braveConfigured}
+                    configure={() => configure("brave")}
+                  />
+                </div>
               </>
             )}
             <Urls

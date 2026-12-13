@@ -6,11 +6,11 @@ import { readFile } from "node:fs/promises"
 import test from "node:test"
 import { Pool } from "pg"
 import { runBingChecks } from "../server/bing-monitor.ts"
-import { bingProperties, connectBing, disconnectBing, linkBing, unlinkBing } from "../server/bing-store.ts"
+import { bingProperties, linkBing, unlinkBing } from "../server/bing-store.ts"
 import { history, importPages, listPages, removePage, siteById, summary } from "../server/database.ts"
 import { googleEngine } from "../server/google.ts"
 import { runChecks } from "../server/monitor.ts"
-import { InputError, unseal } from "../server/security.ts"
+import { InputError } from "../server/security.ts"
 import { initialQuery } from "../shared/model.ts"
 
 const postgres = { skip: !process.env.TEST_DATABASE_URL }
@@ -52,6 +52,7 @@ async function fixture(t: test.TestContext, property = blog) {
   ])
   const site = await siteById(db, 1)
   const key = randomUUID()
+  process.env.BING_WEBMASTER_API_KEY = key
   const api = { alternatives: [] as string[], fail: false, throttled: false, urls: [] as string[], stats: 0 }
   const rank = (Query: string, AvgImpressionPosition: number, Date = date) => ({
     Query,
@@ -75,7 +76,8 @@ async function fixture(t: test.TestContext, property = blog) {
             { Url: unverified, IsVerified: false },
           ],
         })
-      if (params.get("siteUrl") !== property) return Response.json({}, { status: 403 })
+      if (![property, ...api.alternatives].includes(params.get("siteUrl") ?? ""))
+        return Response.json({}, { status: 403 })
       if (api.fail) return Response.json({ Message: key }, { status: 503 })
       switch (request.pathname.split("/").at(-1)) {
         case "GetUrlInfo":
@@ -97,21 +99,23 @@ async function fixture(t: test.TestContext, property = blog) {
 }
 
 test(
-  "Bing cifra la clave y solo vincula propiedades verificadas con alcance compatible",
+  "Bing usa solo la clave del entorno y vincula propiedades verificadas compatibles",
   postgres,
   async (t) => {
     const { db, site, key } = await fixture(t)
-    await assert.rejects(connectBing(db, site, randomUUID()), { kind: "auth" })
-    assert.equal((await summary(db, site.id)).bing.connected, false)
-    const connected = await connectBing(db, site, key)
+    assert.equal((await db.query("SELECT to_regclass('engine_connections') AS name")).rows[0].name, null)
+    process.env.BING_WEBMASTER_API_KEY = "   "
+    assert.equal((await summary(db, site.id)).bing.configured, false)
+    await assert.rejects(bingProperties(db, site), InputError)
+    await assert.rejects(linkBing(db, site, blog), InputError)
+    await assert.rejects(runBingChecks(db, { siteId: site.id }), InputError)
+    assert.equal(await runBingChecks(db, { automatic: true }), null)
+    process.env.BING_WEBMASTER_API_KEY = randomUUID()
+    await assert.rejects(bingProperties(db, site), { kind: "auth" })
+    process.env.BING_WEBMASTER_API_KEY = "  " + key + "  "
+    const connected = await bingProperties(db, site)
     assert.deepEqual(connected, { properties: [{ property: blog, eligible: 0, inUse: false }] })
-    const {
-      rows: [{ encrypted_token: encrypted }],
-    } = await db.query("SELECT encrypted_token FROM engine_connections WHERE engine='bing'")
-    assert.ok(!encrypted.includes(key))
-    assert.equal(unseal("bing", encrypted), key)
-    assert.equal(unseal("google", encrypted), null)
-    await assert.rejects(connectBing(db, site, key), InputError)
+    assert.equal(await runBingChecks(db, { automatic: true }), null)
     for (const invalid of [other, unverified]) await assert.rejects(linkBing(db, site, invalid), InputError)
     const adjacent = await siteById(db, 2)
     assert.deepEqual(await bingProperties(db, adjacent), { properties: [] })
@@ -123,18 +127,20 @@ test(
     await assert.rejects(linkBing(db, site, blog), InputError)
     const current = await summary(db, narrow.id)
     assert.equal(current.bing.site?.property, blog)
-    for (const secret of [key, encrypted]) assert.ok(!JSON.stringify(current).includes(secret))
-    await disconnectBing(db)
-    assert.deepEqual((await summary(db, narrow.id)).bing, { connected: false, site: null })
+    assert.equal(current.bing.configured, true)
+    assert.ok(!JSON.stringify({ current, connected }).includes(key))
+    delete process.env.BING_WEBMASTER_API_KEY
+    assert.deepEqual((await summary(db, narrow.id)).bing, { configured: false, site: current.bing.site })
+    await assert.rejects(runBingChecks(db, { siteId: narrow.id }), InputError)
     assert.equal(await runBingChecks(db, { automatic: true }), null)
   },
 )
 
 test("Bing respeta la barra final del prefijo al seleccionar las URL", postgres, async (t) => {
   const prefix = blog + "/"
-  const { db, site, key, api } = await fixture(t, prefix)
+  const { db, site, api } = await fixture(t, prefix)
   await importPages(db, site, [blog, blog + "?p=1", prefix, article])
-  const { properties } = await connectBing(db, site, key)
+  const { properties } = await bingProperties(db, site)
   assert.deepEqual(properties, [{ property: prefix, eligible: 2, inUse: false }])
   await linkBing(db, site, prefix)
   assert.equal((await summary(db, site.id)).bing.site?.eligible, 2)
@@ -146,11 +152,10 @@ test(
   "Bing sincroniza el inventario por segmento, respeta la pausa y recupera el vínculo",
   postgres,
   async (t) => {
-    const { db, site, key, api } = await fixture(t)
+    const { db, site, api } = await fixture(t)
     const nested = await siteById(db, 3)
     await importPages(db, site, [article, sibling])
     await importPages(db, nested, [article + "/otro"])
-    await connectBing(db, site, key)
     await linkBing(db, site, blog)
     await importPages(db, site, [blog + "?p=1", sibling + "otro"])
     const { rows } = await listPages(db, site.id, initialQuery)
@@ -195,7 +200,6 @@ test(
     const siteId = site.id
     const noRank = blog + "/sin-posicion"
     await importPages(db, site, [article, blog, noRank, sibling])
-    await connectBing(db, site, key)
     await linkBing(db, site, blog)
     const pageId = (await listPages(db, siteId, { ...initialQuery, search: article })).rows[0].id
     const google = googleEngine({ inspect: async () => ({ verdict: "NEUTRAL", coverageState: "Excluida" }) })
@@ -246,9 +250,8 @@ test(
   "al limitar Bing la cuenta se detiene el lote antes de pedir más URLs o informes",
   postgres,
   async (t) => {
-    const { db, site, key, api } = await fixture(t)
+    const { db, site, api } = await fixture(t)
     await importPages(db, site, [blog, article])
-    await connectBing(db, site, key)
     await linkBing(db, site, blog)
     api.throttled = true
     const report = await runBingChecks(db, { siteId: site.id })
@@ -265,21 +268,76 @@ test(
   "la vista previa prioriza el prefijo que cubre más URLs, distinguiendo www y protocolo",
   postgres,
   async (t) => {
-    const { db, site, key, api } = await fixture(t, "https://example.org/")
+    const { db, site, api } = await fixture(t, "https://example.org/")
     const www = "https://www.example.org/"
     api.alternatives = [www, "http://www.example.org/", www + "articulos/"]
     await importPages(db, site, [www, www + "articulos/primera", www + "precios"])
-    const { properties } = await connectBing(db, site, key)
+    const { properties } = await bingProperties(db, site)
     assert.deepEqual(
       properties.map((p) => [p.property, p.eligible]),
       [
         [www, 3],
+        ["https://example.org/", 3],
         [www + "articulos/", 1],
         ["http://www.example.org/", 0],
-        ["https://example.org/", 0],
       ],
     )
     await linkBing(db, site, www)
     assert.equal((await summary(db, site.id)).bing.site?.eligible, 3)
+  },
+)
+
+test(
+  "Bing admite www desde la raíz verificada y mantiene aislados los demás subdominios",
+  postgres,
+  async (t) => {
+    const root = "https://example.org/"
+    const { db, site, api } = await fixture(t, root)
+    const url = "https://www.example.org/blog/articulo?lang=es"
+    await importPages(db, site, [
+      url,
+      root,
+      "https://admin.example.org/",
+      "https://www.example.org:444/",
+      "http://www.example.org/",
+    ])
+    const { properties } = await bingProperties(db, site)
+    assert.equal(properties[0].eligible, 2)
+    await linkBing(db, site, root)
+    await importPages(db, site, ["https://www.example.org/precios", "https://tienda.example.org/"])
+    const result = await runBingChecks(db, { siteId: site.id })
+    assert.equal(result?.checked, 3)
+    assert.deepEqual(api.urls.sort(), [root, url, "https://www.example.org/precios"].sort())
+  },
+)
+
+test(
+  "el último turno de Bing se reserva una sola vez ante dos propiedades simultáneas",
+  postgres,
+  async (t) => {
+    const { db, site, api } = await fixture(t)
+    const second = await siteById(db, 2)
+    api.alternatives = [sibling]
+    await importPages(db, site, [article])
+    await importPages(db, second, [sibling + "otra"])
+    await linkBing(db, site, blog)
+    await linkBing(db, second, sibling)
+    await db.query(
+      "INSERT INTO engine_usage_log (site_id,amount) SELECT id,9 FROM engine_sites WHERE site_id=$1",
+      [site.id],
+    )
+    const start = async (id: number) => {
+      const pageId = (await listPages(db, id, initialQuery)).rows[0].id
+      return runBingChecks(db, { siteId: id, pageId })
+    }
+    const results = await Promise.all([start(site.id), start(second.id)])
+    assert.deepEqual(results.map((r) => r?.checked).sort(), [0, 1])
+    assert.match(
+      results.find((r) => r?.message)?.message ?? "",
+      /10 consultas por minuto para la cuenta de Bing/,
+    )
+    assert.equal(api.urls.length, 1)
+    assert.equal((await db.query("SELECT sum(amount)::int AS n FROM engine_usage_log")).rows[0].n, 10)
+    assert.equal((await summary(db, site.id)).used, 0)
   },
 )

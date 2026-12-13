@@ -19,6 +19,8 @@ const webServer: PlaywrightTestConfig["webServer"] = [
       BRAVE_SEARCH_EXPIRES_AT: "",
       INDEXNOW_HOST: "",
       INDEXNOW_KEY: "",
+      CRAWLER_HOST: "",
+      CRAWLER_SECRET: "",
     },
   },
 ]
@@ -41,6 +43,8 @@ if (process.env.TEST_DATABASE_URL) {
       BRAVE_SEARCH_EXPIRES_AT: "",
       INDEXNOW_HOST: "example.org",
       INDEXNOW_KEY: "test-indexnow-proof",
+      CRAWLER_HOST: "example.org",
+      CRAWLER_SECRET: "test-crawler-secret-".repeat(3),
       DATABASE_URL: db.href,
       ADMIN_EMAIL: "owner@example.org",
       GOOGLE_CLIENT_ID: "test-client",

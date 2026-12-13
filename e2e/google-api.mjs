@@ -53,6 +53,7 @@ dns.lookup = async (host, options) =>
   host === "example.org" ? [{ address: "93.184.216.34", family: 4 }] : lookup(host, options)
 const bingGet = mockBingGet(bingResponse)
 const proof = "test-indexnow-proof"
+const dailySitemaps = new Set()
 let notified = false
 https.get = (url, options, done) => {
   if (!(url instanceof URL) || url.origin !== "https://example.org") return bingGet(url, options, done)
@@ -61,6 +62,13 @@ https.get = (url, options, done) => {
     ["/sitemap.xml", `<urlset><url><loc>${page}</loc></url></urlset>`],
     ["/guia", "<h1>Guía</h1>"],
   ])
+  if (url.pathname === "/diario.xml") {
+    // Cada prueba usa una URL distinta. La segunda descarga incorpora una publicación.
+    const urls = [page, "https://example.org/blog"]
+    if (dailySitemaps.has(url.href)) urls.push("https://example.org/nueva")
+    dailySitemaps.add(url.href)
+    files.set(url.pathname, `<urlset>${urls.map((url) => `<url><loc>${url}</loc></url>`).join("")}</urlset>`)
+  }
   const body = files.get(url.pathname)
   const reply = Readable.from([Buffer.from(body || "")])
   const type = url.pathname === "/guia" ? "text/html" : "text/plain"
@@ -141,6 +149,38 @@ function braveResponse(url, request) {
   return Response.json({ web: { results }, news: { results: [{ url: page }] } })
 }
 
+function analyticsResponse({ dimensions, dimensionFilterGroups, scope, dataState, endDate }) {
+  const [dimension] = dimensions
+  if (dimension === "date" && dataState === "all")
+    return Response.json({ metadata: { firstIncompleteDate: endDate } })
+
+  const previous = Date.now() - Date.parse(endDate) > 14 * 86_400_000
+  if (scope === "generativeAi") {
+    if (dimension === "query" || dimensionFilterGroups) return denied()
+    const keys = dimension === "date" ? [endDate] : dimension === "page" ? [page] : []
+    return Response.json({ rows: [{ keys, clicks: 2, impressions: previous ? 10 : 25 }] })
+  }
+
+  const other = "https://example.org/otra"
+  const guide = { clicks: 4, impressions: 73, position: previous ? 9 : 7 }
+  const opportunity = { clicks: 0, impressions: 11, position: 15 }
+  const filter = dimensionFilterGroups?.[0]?.filters[0]
+  if (filter) {
+    if (filter.dimension !== "page" || filter.operator !== "equals" || filter.expression !== other)
+      return denied()
+    return Response.json({
+      rows: [{ keys: dimension === "query" ? ["consulta específica de otra"] : [], ...opportunity }],
+    })
+  }
+  if (!dimension) return Response.json({ rows: [{ clicks: 4, impressions: 84, position: 8 }] })
+  return Response.json({
+    rows: [
+      { keys: [dimension === "page" ? page : "guía de ejemplo"], ...guide },
+      { keys: [dimension === "page" ? other : "otra guía"], ...opportunity },
+    ],
+  })
+}
+
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input)
   if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return original(input, init)
@@ -191,12 +231,7 @@ globalThis.fetch = async (input, init) => {
     case property + "/sitemaps":
       return Response.json({ sitemap: [] })
     case property + "/searchAnalytics/query":
-      return Response.json({
-        rows: [
-          { keys: [page], clicks: 4, impressions: 73 },
-          { keys: ["https://example.org/otra"], clicks: 0, impressions: 11 },
-        ],
-      })
+      return analyticsResponse(await request.json())
     case "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect": {
       const body = await request.json()
       if (body.siteUrl !== siteUrl) return denied()
@@ -206,9 +241,12 @@ globalThis.fetch = async (input, init) => {
       }
       return Response.json({
         inspectionResult: {
+          inspectionResultLink:
+            "https://search.google.com/search-console/inspect?resource_id=sc-domain%3Aexample.org",
           indexStatusResult: {
             verdict: "PASS",
             coverageState: "URL en Google",
+            lastCrawlTime: new Date(Date.now() - 86_400_000).toISOString(),
             googleCanonical: body.inspectionUrl,
           },
         },

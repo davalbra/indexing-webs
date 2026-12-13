@@ -42,7 +42,7 @@ export function YandexSetup() {
   const params = new URLSearchParams({
     response_type: "token",
     client_id: clientId.trim(),
-    redirect_uri: "https://oauth.yandex.ru/verification_code",
+    redirect_uri: "https://oauth.yandex.com/verification_code",
   })
   return (
     <div className="grid min-w-0 gap-2 leading-relaxed text-muted-foreground">
@@ -60,7 +60,7 @@ export function YandexSetup() {
             Crea una aplicación para acceso a la API en{" "}
             <a
               className="font-medium text-primary hover:underline"
-              href="https://oauth.yandex.ru/client/new/"
+              href="https://oauth.yandex.com/client/new/api"
               target="_blank"
               rel="noreferrer"
             >
@@ -71,9 +71,9 @@ export function YandexSetup() {
             <code className="break-all">webmaster:verify</code>.
           </li>
           <li>
-            Usa la dirección de verificación{" "}
-            <code className="break-all">https://oauth.yandex.ru/verification_code</code> y copia el Client ID
-            de la aplicación.
+            Comprueba que la dirección de retorno sea{" "}
+            <code className="break-all">{params.get("redirect_uri")}</code> y copia el Client ID de la
+            aplicación.
             <div className="my-2 flex min-w-0 flex-wrap items-center gap-2">
               <Input
                 className="min-w-0 sm:max-w-xs"
@@ -86,7 +86,7 @@ export function YandexSetup() {
               />
               {valid ? (
                 <Button asChild size="sm" variant="outline">
-                  <a href={"https://oauth.yandex.ru/authorize?" + params} target="_blank" rel="noreferrer">
+                  <a href={"https://oauth.yandex.com/authorize?" + params} target="_blank" rel="noreferrer">
                     Autorizar en Yandex <ExternalLink />
                   </a>
                 </Button>

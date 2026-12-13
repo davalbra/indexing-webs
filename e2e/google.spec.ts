@@ -235,16 +235,20 @@ test("la guía de Yandex prepara el enlace OAuth sin pedir el token en el panel"
   const guide = page.getByText("Cómo obtener el token de Yandex")
   await expect(guide).toBeInViewport()
   await guide.click()
+  await expect(page.getByRole("link", { name: "Yandex OAuth", exact: true })).toHaveAttribute(
+    "href",
+    "https://oauth.yandex.com/client/new/api",
+  )
   const id = page.getByRole("textbox", { name: "Client ID público de Yandex" })
   await id.fill("id&redirect_uri=otro")
   await expect(page.getByRole("button", { name: "Autorizar en Yandex" })).toBeDisabled()
   await id.fill("b".repeat(32))
   const link = page.getByRole("link", { name: "Autorizar en Yandex" })
   const auth = new URL((await link.getAttribute("href"))!)
-  expect(auth.origin + auth.pathname).toBe("https://oauth.yandex.ru/authorize")
+  expect(auth.origin + auth.pathname).toBe("https://oauth.yandex.com/authorize")
   expect(auth.searchParams.get("client_id")).toBe("b".repeat(32))
   expect(auth.searchParams.get("response_type")).toBe("token")
-  expect(auth.searchParams.get("redirect_uri")).toBe("https://oauth.yandex.ru/verification_code")
+  expect(auth.searchParams.get("redirect_uri")).toBe("https://oauth.yandex.com/verification_code")
   await expect(page.getByRole("textbox", { name: /token/i })).toHaveCount(0)
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
 })

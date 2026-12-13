@@ -1,0 +1,175 @@
+import { Pool, type PoolClient } from "pg"
+import { attachDatabasePool } from "@vercel/functions"
+import { GoogleConsole, GoogleError } from "./google.ts"
+import { InputError, seal, settings, unseal } from "./security.ts"
+import { snapshot } from "./snapshot.ts"
+import { collect } from "./urls.ts"
+import type { History, PageList, PageQuery, Site, Summary } from "../shared/model.ts"
+
+let pool: Pool | undefined
+export function database() {
+  if (!process.env.DATABASE_URL) throw new Error("Falta la conexión a Postgres.")
+  if (!pool) {
+    pool = new Pool({
+      connectionString: process.env.DATABASE_URL,
+      max: 6,
+      idleTimeoutMillis: 5000,
+      connectionTimeoutMillis: 10000,
+    })
+    pool.on("error", () => console.error("Se interrumpió una conexión inactiva de Postgres."))
+    if (process.env.VERCEL) attachDatabasePool(pool)
+  }
+  return pool
+}
+
+export async function saveConnection(db: Pool, subject: string, refreshToken: string) {
+  const result = await db.query(
+    `
+    INSERT INTO google_connection (subject, encrypted_token) VALUES ($1,$2)
+    ON CONFLICT (singleton) DO UPDATE SET encrypted_token = EXCLUDED.encrypted_token, connected_at = now()
+    WHERE google_connection.subject = EXCLUDED.subject
+  `,
+    [subject, seal("google", refreshToken)],
+  )
+  if (!result.rowCount) throw new GoogleError("permission", "Esta base ya pertenece a otra cuenta.")
+}
+
+export async function connection(db: Pool) {
+  const { rows } = await db.query("SELECT encrypted_token FROM google_connection WHERE singleton")
+  const refreshToken = unseal<string>("google", rows[0]?.encrypted_token)
+  const config = settings()
+  if (!config || !refreshToken) throw new GoogleError("auth", "Vuelve a conectar tu cuenta de Google.")
+  return new GoogleConsole({ clientId: config.clientId, clientSecret: config.clientSecret, refreshToken })
+}
+
+const siteFields = 'id, property, enabled, last_error AS "lastError"'
+const pageFields = `id, url, status, checked_at AS "checkedAt", detail->>'lastCrawlTime' AS "lastCrawl",
+  detail->>'coverageState' AS coverage, last_error AS error`
+
+export async function siteById(db: Pool, id: number) {
+  const { rows } = await db.query<Site>(`SELECT ${siteFields} FROM sites WHERE id=$1`, [id])
+  if (!rows[0]) throw new InputError("El sitio seleccionado no existe.")
+  return rows[0]
+}
+
+export async function summary(db: Pool, id?: number): Promise<Summary> {
+  const { rows: sites } = await db.query<Site>(`SELECT ${siteFields} FROM sites ORDER BY id`)
+  const site = sites.find((s) => s.id === id) ?? sites[0] ?? null
+  const base = { sites, site }
+  if (!site)
+    return {
+      ...base,
+      counts: { indexed: 0, excluded: 0, unknown: 0, pending: 0 },
+      series: [],
+      changes: [],
+      lastCheck: null,
+      used: 0,
+    }
+  const args = [site.id]
+  const [counts, history, changes, last] = await Promise.all([
+    db.query("SELECT status, count(*)::int AS count FROM pages WHERE site_id=$1 GROUP BY status", args),
+    db.query(
+      `SELECT to_char(day, 'YYYY-MM-DD') AS day, indexed, excluded, pending, unknown
+      FROM daily WHERE site_id=$1 AND day > (now() AT TIME ZONE 'America/Guayaquil')::date - 90 ORDER BY day`,
+      args,
+    ),
+    db.query(
+      `SELECT i.id, p.id AS "pageId", p.url, i.previous, i.status, i.checked_at AS date, i.detail->>'coverageState' AS coverage
+      FROM inspections i JOIN pages p ON p.id=i.page_id
+      WHERE p.site_id=$1 AND i.previous IS NOT NULL ORDER BY i.checked_at DESC, i.id DESC LIMIT 100`,
+      args,
+    ),
+    db.query(
+      `SELECT max(checked_at) AS stamp, (SELECT coalesce(sum(amount),0)::int FROM usage_log
+      WHERE site_id=$1 AND attempted_at > now() - interval '24 hours') AS used FROM pages WHERE site_id=$1`,
+      args,
+    ),
+  ])
+  const current = {
+    indexed: 0,
+    excluded: 0,
+    pending: 0,
+    unknown: 0,
+    ...Object.fromEntries(counts.rows.map((c) => [c.status, c.count])),
+  }
+  return {
+    ...base,
+    counts: current,
+    series: history.rows,
+    changes: changes.rows,
+    lastCheck: last.rows[0].stamp,
+    used: last.rows[0].used,
+  }
+}
+
+export async function listPages(db: Pool, siteId: number, q: PageQuery): Promise<PageList> {
+  const filter = `FROM pages WHERE site_id=$1 AND strpos(lower(url),lower($2))>0
+    AND ($3='all' OR status=$3 OR ($3='unconfirmed' AND status IN ('pending','unknown')) OR ($3='errors' AND last_error IS NOT NULL))`
+  const args = [siteId, q.search, q.status]
+  const [list, count] = await Promise.all([
+    db.query(`SELECT ${pageFields} ${filter} ORDER BY id DESC LIMIT $4 OFFSET $5`, [
+      ...args,
+      q.limit,
+      q.offset,
+    ]),
+    db.query(`SELECT count(*)::int AS n ${filter}`, args),
+  ])
+  return { rows: list.rows, count: count.rows[0].n }
+}
+
+export async function history(db: Pool, siteId: number, pageId: number): Promise<History> {
+  const { rows } = await db.query(`SELECT ${pageFields}, detail FROM pages WHERE site_id=$1 AND id=$2`, [
+    siteId,
+    pageId,
+  ])
+  if (!rows.length) throw new InputError("La URL ya no está en el monitor.")
+  const { detail, ...page } = rows[0]
+  const entries = await db.query(
+    `SELECT checked_at AS date, status, detail->>'coverageState' AS coverage
+    FROM inspections WHERE page_id=$1 ORDER BY checked_at DESC, id DESC LIMIT 30`,
+    [pageId],
+  )
+  return { page, detail, entries: entries.rows }
+}
+
+async function editPages<T>(db: Pool, siteId: number, edit: (client: PoolClient) => Promise<T>) {
+  const client = await db.connect()
+  try {
+    await client.query("BEGIN")
+    const site = await client.query("SELECT lock_until > now() AS busy FROM sites WHERE id=$1 FOR UPDATE", [
+      siteId,
+    ])
+    if (site.rows[0]?.busy) throw new InputError("Hay una revisión en curso. Inténtalo al terminar.")
+    const result = await edit(client)
+    await snapshot(client, siteId)
+    await client.query("COMMIT")
+    return result
+  } catch (error) {
+    await client.query("ROLLBACK")
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+export async function importPages(db: Pool, site: Site, inputs: string[]) {
+  const { urls, rejected } = collect(inputs, site.property)
+  return editPages(db, site.id, async (client) => {
+    const { rowCount } = await client.query(
+      `
+      INSERT INTO pages(site_id,url) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING
+    `,
+      [site.id, urls],
+    )
+    const added = rowCount ?? 0
+    return { added, rejected, duplicates: inputs.length - rejected - added }
+  })
+}
+
+export async function removePage(db: Pool, siteId: number, pageId: number) {
+  return editPages(db, siteId, async (client) => {
+    const { rowCount } = await client.query("DELETE FROM pages WHERE site_id=$1 AND id=$2", [siteId, pageId])
+    if (!rowCount) throw new InputError("La URL ya no está en el monitor.")
+    return { removed: true }
+  })
+}

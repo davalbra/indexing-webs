@@ -47,6 +47,7 @@ import {
   type Summary,
 } from "@/shared/model"
 import { GoogleMark } from "./google-mark"
+import { BingOverview, BingSettings } from "./bing"
 import { Overview } from "./overview"
 import { State, Urls } from "./urls"
 import { Importer, type ImportProps } from "./importer"
@@ -67,7 +68,7 @@ function Changes({ data, open, browse }: { data: Summary; open: (id: number) => 
       <CardHeader>
         <CardTitle>Cambios de estado</CardTitle>
         <CardDescription>
-          Últimas 100 entradas y salidas del índice. Solo se comparan resultados definitivos.
+          Últimas 100 entradas y salidas del índice de Google. Solo se comparan resultados definitivos.
         </CardDescription>
       </CardHeader>
       <CardContent className="grid divide-y">
@@ -116,7 +117,7 @@ export function Dashboard({
   const [modal, setModal] = useState<Modal>(null)
   const [filter, setFilter] = useState<PageQuery["status"]>("all")
   const [coverage, setCoverage] = useState<string>()
-  const [action, setAction] = useState<"select" | "import" | "check" | "save" | null>(null)
+  const [action, setAction] = useState<"select" | "import" | "check" | "bing" | "save" | null>(null)
   const busy = !!action
   const [problem, setProblem] = useState("")
   const { theme, setTheme } = useTheme()
@@ -182,9 +183,10 @@ export function Dashboard({
   }
   const propertyProps = { sites: data.sites, select, connect, disabled: busy }
 
-  async function runInspection(pageId?: number, firstBatch = false) {
+  async function runInspection(pageId?: number, firstBatch = false, motor: "google" | "bing" = "google") {
     if (!site) return
-    setAction("check")
+    const bing = motor === "bing"
+    setAction(bing ? "bing" : "check")
     const controller = new AbortController()
     async function progress() {
       try {
@@ -197,17 +199,28 @@ export function Dashboard({
     }
     let timer = window.setTimeout(progress, 4000)
     try {
-      const pendingOnly = !pageId && (firstBatch || data.counts.pending > 0)
-      const r = await post<Report>("inspect", { siteId: site.id, pageId, pendingOnly, firstBatch })
+      const pending = bing ? (data.bing.site?.pending ?? 0) : data.counts.pending
+      const pendingOnly = !pageId && (firstBatch || pending > 0)
+      const r = await post<Report>(bing ? "bing-inspect" : "inspect", {
+        siteId: site.id,
+        pageId,
+        pendingOnly,
+        firstBatch,
+      })
       const text = [
         num(r.checked) + (r.checked === 1 ? " revisada" : " revisadas"),
-        num(r.changes) + (r.changes === 1 ? " cambio" : " cambios"),
+        !bing && num(r.changes) + (r.changes === 1 ? " cambio" : " cambios"),
         num(r.errors) + (r.errors === 1 ? " error" : " errores"),
         num(r.remaining) + (r.remaining === 1 ? " pendiente" : " pendientes"),
-      ].join(" · ")
+      ]
+        .filter(Boolean)
+        .join(" · ")
       if (r.message || r.errors) toast.warning(r.message || "Revisión con errores", { description: text })
-      else toast.success(r.remaining ? "Lote revisado" : "Revisión completada", { description: text })
-      if (r.reconnect) connect()
+      else
+        toast.success(bing ? "Bing actualizado" : r.remaining ? "Lote revisado" : "Revisión completada", {
+          description: text,
+        })
+      if (r.reconnect && !bing) connect()
     } finally {
       controller.abort()
       window.clearTimeout(timer)
@@ -216,6 +229,9 @@ export function Dashboard({
   }
   function inspect(pageId?: number) {
     void perform(() => runInspection(pageId))
+  }
+  function inspectBing(pageId?: number) {
+    void perform(() => runInspection(pageId, false, "bing"))
   }
   const submit: ImportProps["submit"] = async (kind, input, review) => {
     if (!site || busy) throw new Error("Hay otra operación en curso.")
@@ -384,8 +400,8 @@ export function Dashboard({
             </div>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground">
               <span className="inline-flex items-center gap-2">
-                <GoogleMark />
-                Google Search Console
+                {tab !== "settings" && <GoogleMark />}
+                {tab === "settings" ? "Cuenta y motores de búsqueda" : "Google Search Console"}
               </span>
               {hasUrls && tab !== "settings" && (
                 <>
@@ -414,8 +430,12 @@ export function Dashboard({
                 {action === "check"
                   ? "Revisando…"
                   : data.counts.pending > 0
-                    ? "Revisar pendientes"
-                    : "Revisar ahora"}
+                    ? data.bing.site
+                      ? "Pendientes en Google"
+                      : "Revisar pendientes"
+                    : data.bing.site
+                      ? "Revisar en Google"
+                      : "Revisar ahora"}
               </Button>
               <Button size="lg" className="max-sm:flex-1" disabled={busy} onClick={add}>
                 <Plus />
@@ -496,12 +516,13 @@ export function Dashboard({
                       {site.enabled ? "Pausar" : "Reanudar"}
                     </Button>
                     <span className="text-xs text-muted-foreground">
-                      {num(data.used)} de {num(googleLimits.perDay)} consultas en 24 h
+                      Google · {num(data.used)} de {num(googleLimits.perDay)} consultas en 24 h
                     </span>
                   </div>
                 )}
               </CardContent>
             </Card>
+            <BingSettings key={site?.id} summary={data} busy={busy} perform={perform} refresh={refresh} />
             <Card className="md:col-span-2">
               <CardHeader>
                 <CardTitle>Cómo leer el monitor</CardTitle>
@@ -553,7 +574,16 @@ export function Dashboard({
         ) : (
           <>
             {tab === "overview" && (
-              <Overview summary={data} today={today} onFilter={(s, reason) => show("pages", s, reason)} />
+              <>
+                <Overview summary={data} today={today} onFilter={(s, reason) => show("pages", s, reason)} />
+                <BingOverview
+                  summary={data}
+                  busy={busy}
+                  checking={action === "bing"}
+                  inspect={() => inspectBing()}
+                  configure={() => show("settings")}
+                />
+              </>
             )}
             <Urls
               key={site.id + tab + filter + coverage}
@@ -583,6 +613,7 @@ export function Dashboard({
             summary={data}
             busy={busy}
             check={() => inspect(modal)}
+            checkBing={() => inspectBing(modal)}
             remove={() =>
               void perform(async () => {
                 await post("remove", { siteId: site.id, pageId: modal })

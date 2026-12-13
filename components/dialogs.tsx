@@ -25,7 +25,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { State } from "./urls"
-import { date, errorText, post } from "@/lib/client"
+import { date, errorText, num, post } from "@/lib/client"
 import { propertyType, siteName, type History, type Site, type Summary } from "@/shared/model"
 
 import { GoogleMark } from "./google-mark"
@@ -278,16 +278,93 @@ const meanings: Record<string, string> = {
   DESKTOP: "Escritorio",
 }
 
+function BingDetails({ info, check, busy }: { info: History; check: () => void; busy: boolean }) {
+  const { bing } = info.page
+  const report = bing?.performance
+  return (
+    <section className="grid min-w-0 gap-3 rounded-lg border bg-muted/50 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">Microsoft Bing</h3>
+        {bing && (
+          <Button disabled={busy} variant="outline" size="sm" onClick={check}>
+            <RotateCw />
+            Revisar en Bing
+          </Button>
+        )}
+      </div>
+      {!bing ? (
+        <p className="text-muted-foreground">URL fuera del prefijo vinculado en Bing.</p>
+      ) : (
+        <>
+          {bing.error && <Problem message={bing.error} />}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <Badge variant="secondary">{bing.detail?.coverageState || "Pendiente"}</Badge>
+            {bing.detail?.httpStatus && <span>HTTP {bing.detail.httpStatus}</span>}
+            {bing.checkedAt && (
+              <span className="text-xs text-muted-foreground">Revisión del {date(bing.checkedAt)}</span>
+            )}
+          </div>
+          {bing.detail && (
+            <div className="grid gap-1 text-[13px] text-muted-foreground">
+              <p>Último rastreo · {date(bing.detail.lastCrawlTime ?? null)}</p>
+              <p>Descubrimiento · {date(bing.detail.discoveryTime ?? null)}</p>
+              <p>El rastreo por sí solo no confirma la indexación.</p>
+            </div>
+          )}
+          {report ? (
+            <div className="grid gap-2 border-t pt-3">
+              <dl className="flex flex-wrap gap-x-7 gap-y-2">
+                {[
+                  ["Posición media", report.position == null ? "—" : num(report.position)],
+                  ["Impresiones", num(report.impressions)],
+                  ["Clics", num(report.clicks)],
+                ].map(([key, value]) => (
+                  <div key={key}>
+                    <dt className="text-xs text-muted-foreground">{key}</dt>
+                    <dd className="font-semibold tabular-nums">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+              <span className="text-xs text-muted-foreground">
+                Informe de Bing del {date(report.date + "T12:00:00Z", false)}
+              </span>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              Sin datos de posición. La revisión del sitio en el resumen actualiza el informe.
+            </p>
+          )}
+          {info.bingEntries.length > 0 && (
+            <details className="text-[13px]">
+              <summary className="cursor-pointer font-medium">Historial de Bing</summary>
+              <div className="mt-2 grid max-h-36 gap-2 overflow-y-auto text-muted-foreground">
+                {info.bingEntries.map((entry, i) => (
+                  <div key={i} className="flex justify-between gap-2">
+                    <span>{date(entry.date)}</span>
+                    <span>{entry.coverage}</span>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
 export function Details({
   summary,
   id,
   check,
+  checkBing,
   remove,
   busy,
 }: {
   summary: Summary
   id: number
   check: () => void
+  checkBing: () => void
   remove: () => void
   busy: boolean
 }) {
@@ -309,6 +386,38 @@ export function Details({
     }
   }, [summary, id, attempt])
   const d = info?.detail
+  const fields = info && (
+    <>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 max-sm:grid-cols-1 max-sm:gap-y-1 max-sm:[&_dt]:mt-2 gap-y-2 border-y py-4 text-[13px]">
+        {[
+          ["Última revisión", date(info.page.checkedAt)],
+          ["Último rastreo", date(info.page.lastCrawl)],
+          ["Rastreador", d?.crawledAs],
+          ["Robots.txt", d?.robotsTxtState],
+          ["Indexación", d?.indexingState],
+          ["Descarga", d?.pageFetchState],
+          ["Canónica declarada", d?.userCanonical],
+          ["Canónica de Google", d?.googleCanonical],
+          ["Sitemaps", d?.sitemap?.join(", ")],
+        ].map(([field, val]) => (
+          <div key={field} className="contents">
+            <dt className="text-muted-foreground">{field}</dt>
+            <dd className="min-w-0 wrap-anywhere">{val ? meanings[val] || val : "Sin datos"}</dd>
+          </div>
+        ))}
+      </dl>
+      {d?.inspectionResultLink && (
+        <a
+          className="flex items-center gap-1 text-primary"
+          target="_blank"
+          rel="noreferrer"
+          href={d.inspectionResultLink}
+        >
+          Abrir en Search Console <ExternalLink className="size-4" />
+        </a>
+      )}
+    </>
+  )
   return (
     <DialogContent className="max-h-[88dvh] grid-cols-1 overflow-y-auto sm:max-w-xl">
       <DialogHeader>
@@ -330,40 +439,24 @@ export function Details({
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2">
+            {summary.bing.site && <strong>Google</strong>}
             <State status={info.page.status} />
             {info.page.coverage}
           </div>
           {info.page.error && <Problem message={info.page.error} />}
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 max-sm:grid-cols-1 max-sm:gap-y-1 max-sm:[&_dt]:mt-2 gap-y-2 border-y py-4 text-[13px]">
-            {[
-              ["Última revisión", date(info.page.checkedAt)],
-              ["Último rastreo", date(info.page.lastCrawl)],
-              ["Rastreador", d?.crawledAs],
-              ["Robots.txt", d?.robotsTxtState],
-              ["Indexación", d?.indexingState],
-              ["Descarga", d?.pageFetchState],
-              ["Canónica declarada", d?.userCanonical],
-              ["Canónica de Google", d?.googleCanonical],
-              ["Sitemaps", d?.sitemap?.join(", ")],
-            ].map(([field, val]) => (
-              <div key={field} className="contents">
-                <dt className="text-muted-foreground">{field}</dt>
-                <dd className="min-w-0 wrap-anywhere">{val ? meanings[val] || val : "Sin datos"}</dd>
-              </div>
-            ))}
-          </dl>
-          {d?.inspectionResultLink && (
-            <a
-              className="flex items-center gap-1 text-primary"
-              target="_blank"
-              rel="noreferrer"
-              href={d.inspectionResultLink}
-            >
-              Abrir en Search Console <ExternalLink className="size-4" />
-            </a>
+          {summary.bing.site && <BingDetails info={info} busy={busy} check={checkBing} />}
+          {summary.bing.site ? (
+            <details className="grid min-w-0 gap-2">
+              <summary className="cursor-pointer font-semibold">Detalles técnicos de Google</summary>
+              {fields}
+            </details>
+          ) : (
+            fields
           )}
           <div className="grid gap-2">
-            <h3 className="font-semibold">Últimas revisiones</h3>
+            <h3 className="font-semibold">
+              {summary.bing.site ? "Últimas revisiones de Google" : "Últimas revisiones"}
+            </h3>
             {!info.entries.length ? (
               <p className="text-muted-foreground">Sin revisiones todavía.</p>
             ) : (
@@ -383,7 +476,7 @@ export function Details({
           <DialogFooter>
             <Confirm
               title="¿Quitar esta URL?"
-              description="Se eliminarán la URL y sus revisiones del monitor. Los datos de Google no se modifican."
+              description="Se eliminarán la URL y sus revisiones en todos los motores de Indexa. Se conserva la información en Google y Bing."
               action="Quitar URL"
               onConfirm={remove}
             >
@@ -393,7 +486,8 @@ export function Details({
               </Button>
             </Confirm>
             <Button onClick={check} disabled={busy}>
-              {busy ? <Spinner /> : <RotateCw />}Revisar URL
+              {busy ? <Spinner /> : <RotateCw />}
+              {summary.bing.site ? "Revisar en Google" : "Revisar URL"}
             </Button>
           </DialogFooter>
         </>

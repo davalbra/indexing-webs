@@ -8,15 +8,16 @@ import {
   database,
   history,
   importPages,
+  inspectionEngine,
   listPages,
   removePage,
   siteById,
   summary,
 } from "@/server/database"
-import { normalize } from "@/server/urls"
-import { parseSitemap, readSitemap, SitemapError } from "@/server/sitemap"
+import { SitemapError } from "@/server/sitemap"
+import { discover, previewUrls, sourceUrls } from "@/server/sources"
 import { runChecks } from "@/server/monitor"
-import type { PageQuery } from "@/shared/model"
+import { firstBatchSize, maxRequestBytes, type PageQuery } from "@/shared/model"
 
 export const maxDuration = 300
 const json = (data: unknown, status = 200) =>
@@ -38,7 +39,7 @@ async function body(request: NextRequest) {
   while (true) {
     const { done, value } = await reader.read()
     if (done) break
-    if ((size += value.byteLength) > 4_000_000) {
+    if ((size += value.byteLength) > maxRequestBytes) {
       await reader.cancel()
       throw bad
     }
@@ -57,11 +58,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (request.headers.get("origin") !== config.origin)
       return json({ error: "Abre el panel desde la dirección configurada en APP_URL." }, 403)
     if (action === "connect") {
+      const data = request.body ? await body(request) : {}
+      const siteId = data.siteId === undefined ? undefined : number(data.siteId)
       const { url, state, verifier } = new GoogleConsole(config).begin(config.redirectUri)
       const response = json({ url })
       response.cookies.set(
         oauthName,
-        seal("oauth", { state, verifier, expires: Date.now() + 600000 }),
+        seal("oauth", { state, verifier, siteId, expires: Date.now() + 600000 }),
         cookieOptions(600),
       )
       return response
@@ -95,6 +98,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       if (
         typeof data.search !== "string" ||
         data.search.length > 2048 ||
+        (data.coverage !== undefined && (typeof data.coverage !== "string" || data.coverage.length > 2048)) ||
         typeof data.status !== "string" ||
         !["all", "indexed", "excluded", "pending", "unknown", "unconfirmed", "errors"].includes(data.status)
       )
@@ -102,6 +106,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       return json(
         await listPages(db, id, {
           search: data.search,
+          coverage: data.coverage,
           status: data.status as PageQuery["status"],
           offset: number(data.offset, 0),
           limit: number(data.limit, 1, 100),
@@ -115,29 +120,26 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       await db.query("UPDATE sites SET enabled=$1 WHERE id=$2", [data.enabled, id])
       return json({ enabled: data.enabled })
     }
-    if (action === "import") {
-      const input = data.input
-      if (typeof input !== "string" || !input.trim()) throw new InputError("Añade al menos una URL.")
-      let urls: string[]
-      if (data.kind === "sitemap") {
-        urls = await readSitemap(input.trim(), (url) => !!normalize(url, site.property))
-      } else if (data.kind === "xml") {
-        const sitemap = parseSitemap(input)
-        if (sitemap.type !== "urlset")
-          throw new InputError("Para cargar un índice introduce su dirección HTTPS en Sitemap.")
-        urls = sitemap.urls
-      } else if (data.kind === "manual") {
-        urls = input
-          .split(/\r?\n/)
-          .map((s) => s.trim())
-          .filter(Boolean)
-      } else throw new InputError("Elige un método de importación.")
+    if (action === "sources") return json(await discover(db, site, await connection(db), request.signal))
+    if (action === "import" || action === "preview") {
+      const urls = await sourceUrls(site, data.kind, data.input)
+      if (action === "preview") return json(await previewUrls(db, site, urls))
       return json(await importPages(db, site, urls))
     }
     if (action === "remove") return json(await removePage(db, id, number(data.pageId)))
     if (action === "inspect") {
       const urlId = data.pageId === undefined ? undefined : number(data.pageId)
-      return json(await runChecks(db, await connection(db), { siteId: id, urlId, budgetMs: 240000 }))
+      const pendingOnly = data.pendingOnly === true && urlId === undefined
+      const firstBatch = pendingOnly && data.firstBatch === true
+      return json(
+        await runChecks(db, await inspectionEngine(db), {
+          siteId: id,
+          urlId,
+          pendingOnly,
+          maxChecks: firstBatch ? firstBatchSize : undefined,
+          budgetMs: firstBatch ? 90000 : 240000,
+        }),
+      )
     }
     return json({ error: "Operación desconocida." }, 404)
   } catch (error) {

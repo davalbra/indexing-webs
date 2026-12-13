@@ -2,6 +2,9 @@ import { cookies } from "next/headers"
 import { NextResponse, type NextRequest } from "next/server"
 import { InputError, seal, settings } from "@/server/security"
 import { GoogleConsole, GoogleError } from "@/server/google"
+import { BingError } from "@/server/bing"
+import { bingProperties, connectBing, disconnectBing, linkBing, unlinkBing } from "@/server/bing-store"
+import { runBingChecks } from "@/server/bing-monitor"
 import { cookieOptions, oauthName, session, sessionName } from "@/server/session"
 import {
   connection,
@@ -82,6 +85,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       return json({ done: true })
     }
     if (action === "summary") return json(await summary(db, data.siteId ? number(data.siteId) : undefined))
+    if (action === "bing-disconnect") return json(await disconnectBing(db))
     if (action === "properties" || action === "add-site") {
       const properties = await (await connection(db)).listSites()
       if (action === "properties") return json({ properties })
@@ -98,6 +102,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       if (
         typeof data.search !== "string" ||
         data.search.length > 2048 ||
+        (data.order !== undefined && data.order !== "position") ||
         (data.coverage !== undefined && (typeof data.coverage !== "string" || data.coverage.length > 2048)) ||
         typeof data.status !== "string" ||
         !["all", "indexed", "excluded", "pending", "unknown", "unconfirmed", "errors"].includes(data.status)
@@ -106,6 +111,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       return json(
         await listPages(db, id, {
           search: data.search,
+          order: data.order,
           coverage: data.coverage,
           status: data.status as PageQuery["status"],
           offset: number(data.offset, 0),
@@ -115,6 +121,19 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
     if (action === "history") return json(await history(db, id, number(data.pageId)))
     const site = await siteById(db, id)
+    if (action === "bing-connect") return json(await connectBing(db, site, data.apiKey, request.signal))
+    if (action === "bing-properties") return json(await bingProperties(db, site, request.signal))
+    if (action === "bing-link") return json(await linkBing(db, site, data.property, request.signal))
+    if (action === "bing-unlink") return json(await unlinkBing(db, site))
+    if (action === "bing-inspect") {
+      return json(
+        await runBingChecks(db, {
+          siteId: id,
+          pageId: data.pageId === undefined ? undefined : number(data.pageId),
+          pendingOnly: data.pendingOnly === true,
+        }),
+      )
+    }
     if (action === "schedule") {
       if (typeof data.enabled !== "boolean") throw new InputError("Indica si quieres activar el monitoreo.")
       await db.query("UPDATE sites SET enabled=$1 WHERE id=$2", [data.enabled, id])
@@ -143,7 +162,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
     return json({ error: "Operación desconocida." }, 404)
   } catch (error) {
-    if (error instanceof InputError || error instanceof SitemapError || error instanceof GoogleError)
+    if (
+      error instanceof InputError ||
+      error instanceof SitemapError ||
+      error instanceof GoogleError ||
+      error instanceof BingError
+    )
       return json({ error: error.message }, 400)
     if (error instanceof SyntaxError) return json({ error: "Los datos enviados no son válidos." }, 400)
     return json(

@@ -127,7 +127,7 @@ test("GetUrlInfo conserva el rastreo sin inferir la indexación por IsPage, el c
     result(null),
   )
   assert.equal(engine.provider, "bing")
-  assert.deepEqual(engine.limits, { perMinute: 60, perDay: 1000 })
+  assert.deepEqual(engine.limits, { perMinute: 10, perDay: 1000, batchSize: 2 })
   const inspect = () => engine.inspect(site, page, new AbortController().signal)
   assert.deepEqual(await inspect(), {
     status: "unknown",

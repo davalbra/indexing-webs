@@ -1,3 +1,4 @@
+import type { Pool } from "pg"
 import { InputError } from "./security.ts"
 
 export function normalize(input: string, property: string): string | null {
@@ -28,4 +29,13 @@ export function collect(inputs: string[], property: string) {
   if (!urls.size)
     throw new InputError("Usa URLs completas de la propiedad seleccionada, con http:// o https://.")
   return { urls: [...urls], rejected }
+}
+
+export async function trackedUrls(db: Pool, siteId: number, urls: string[]) {
+  if (!urls.length) return new Set<string>()
+  const { rows } = await db.query<{ url: string }>(
+    "SELECT url FROM pages WHERE site_id=$1 AND url=ANY($2::text[])",
+    [siteId, urls],
+  )
+  return new Set(rows.map((row) => row.url))
 }

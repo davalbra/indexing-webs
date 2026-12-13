@@ -6,7 +6,7 @@ import { Toaster } from "@/components/ui/sonner"
 
 export const metadata: Metadata = {
   title: "Indexa · Monitor de indexación",
-  description: "Historial de indexación de URLs en Google Search Console.",
+  description: "Monitorea tus URLs en Google Search Console, Bing y Yandex Webmaster.",
   robots: { index: false, follow: false },
 }
 

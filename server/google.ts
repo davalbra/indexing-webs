@@ -1,24 +1,15 @@
 import { createHash, randomBytes } from "node:crypto"
+import { googleLimits, type Inspection, type SearchPage } from "../shared/model.ts"
+import type { Metrics, SearchPeriod } from "../shared/performance.ts"
+import type { InspectionEngine } from "./engine.ts"
+import { normalize } from "./urls.ts"
 
 const readScope = "https://www.googleapis.com/auth/webmasters.readonly"
 const scope = "openid email " + readScope
 const tokenEndpoint = "https://oauth2.googleapis.com/token"
 const sitesEndpoint = "https://www.googleapis.com/webmasters/v3/sites"
 const inspectEndpoint = "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect"
-
-export type Inspection = {
-  verdict: string
-  coverageState: string
-  lastCrawlTime?: string
-  robotsTxtState?: string
-  indexingState?: string
-  pageFetchState?: string
-  googleCanonical?: string
-  userCanonical?: string
-  crawledAs?: string
-  inspectionResultLink?: string
-  sitemap?: string[]
-}
+const pageLimit = 100
 
 type ErrorCode = "auth" | "quota" | "permission" | "temporary" | "invalid"
 
@@ -34,6 +25,14 @@ export class GoogleError extends Error {
 
 type Client = { clientId: string; clientSecret: string; refreshToken?: string }
 type Context = { state: string; verifier: string; redirectUri: string }
+type AnalyticsOptions = {
+  scope?: "generativeAi"
+  dimension?: "date" | "query" | "page"
+  rowLimit?: number
+  dataState?: "all" | "final"
+  page?: string
+}
+export type AnalyticsRow = Metrics & { key: string }
 
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -56,6 +55,22 @@ function webUrl(value: unknown): value is string {
   if (typeof value !== "string" || !/^https?:\/\//i.test(value)) return false
   const url = URL.parse(value)
   return !!url && !url.username && !url.password
+}
+
+function validProperty(property: string) {
+  const prefix = webUrl(property) && property.endsWith("/") && !/[?#]/.test(property)
+  return property.isWellFormed() && (prefix || /^sc-domain:[^\s/:?#@]+$/.test(property))
+}
+
+function propertyEndpoint(property: string) {
+  if (!validProperty(property)) throw new GoogleError("invalid", "Revisa la propiedad de Search Console.")
+  return sitesEndpoint + "/" + encodeURIComponent(property)
+}
+
+function validDate(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
 
 function authError() {
@@ -162,6 +177,7 @@ export class GoogleConsole {
   }
 
   async #request(endpoint: string, init: RequestInit, signal?: AbortSignal) {
+    if (signal?.aborted) throw temporaryError()
     let response: Response
     let data: unknown
     try {
@@ -191,6 +207,7 @@ export class GoogleConsole {
       typeof data.expires_in !== "number" ||
       data.expires_in <= 0 ||
       (data.token_type !== undefined && data.token_type !== "Bearer") ||
+      (fields.grant_type === "authorization_code" && data.scope === undefined) ||
       (data.scope !== undefined &&
         (typeof data.scope !== "string" ||
           !data.scope.split(" ").includes(readScope) ||
@@ -251,17 +268,132 @@ export class GoogleConsole {
         permissionLevel !== "siteRestrictedUser"
       )
         continue
-      if (webUrl(siteUrl) || /^sc-domain:[^\s/:?#@]+$/.test(siteUrl)) sites.add(siteUrl)
+      if (validProperty(siteUrl)) sites.add(siteUrl)
     }
     return [...sites]
   }
 
+  async listSitemaps(property: string, signal?: AbortSignal): Promise<string[]> {
+    const { sitemap = [] } = await this.#api(propertyEndpoint(property) + "/sitemaps", undefined, signal)
+    if (!Array.isArray(sitemap)) throw temporaryError()
+    const urls = new Set<string>()
+    for (const entry of sitemap) {
+      if (!object(entry) || typeof entry.path !== "string") continue
+      const url = normalize(entry.path, property)
+      if (url?.startsWith("https://") && !new URL(url).port) urls.add(url)
+    }
+    return [...urls]
+  }
+
+  async analytics(
+    property: string,
+    { startDate, endDate }: SearchPeriod,
+    { scope, dimension, rowLimit = 1000, dataState = "final", page }: AnalyticsOptions = {},
+    signal?: AbortSignal,
+  ): Promise<{ rows: AnalyticsRow[]; firstIncompleteDate?: string }> {
+    if (!validDate(startDate) || !validDate(endDate) || startDate > endDate)
+      throw new GoogleError("invalid", "Revisa las fechas de la consulta de Search Console.")
+    if (page !== undefined && !normalize(page, property))
+      throw new GoogleError("invalid", "Revisa la propiedad de Search Console y la URL.")
+    if (!Number.isInteger(rowLimit) || rowLimit < 1 || rowLimit > 25000 || (scope && dimension === "query"))
+      throw new GoogleError("invalid", "Revisa las opciones del informe de Search Console.")
+    const { rows = [], metadata } = await this.#api(
+      propertyEndpoint(property) + "/searchAnalytics/query",
+      JSON.stringify({
+        startDate,
+        endDate,
+        type: "web",
+        scope,
+        dimensions: dimension ? [dimension] : [],
+        dimensionFilterGroups: page
+          ? [{ filters: [{ dimension: "page", operator: "equals", expression: page }] }]
+          : undefined,
+        dataState,
+        rowLimit: dimension ? rowLimit : 1,
+      }),
+      signal,
+    )
+    if (!Array.isArray(rows)) throw temporaryError()
+    // El informe de IA no incluye posición. Si Google ignora el alcance, no atribuyamos
+    // a la IA los resultados generales de la búsqueda web.
+    if (scope === "generativeAi" && rows.some((row) => object(row) && typeof row.position === "number"))
+      throw new GoogleError("temporary", "Google no devolvió un informe específico de IA.")
+    const firstIncompleteDate = object(metadata)
+      ? (metadata.firstIncompleteDate ?? metadata.first_incomplete_date)
+      : undefined
+    if (
+      firstIncompleteDate !== undefined &&
+      (typeof firstIncompleteDate !== "string" ||
+        !validDate(firstIncompleteDate) ||
+        firstIncompleteDate < startDate ||
+        firstIncompleteDate > endDate)
+    )
+      throw temporaryError()
+
+    const result = new Map<string, AnalyticsRow>()
+    for (const row of rows) {
+      if (!object(row)) continue
+      const key = dimension ? (Array.isArray(row.keys) ? row.keys[0] : null) : ""
+      if (typeof key !== "string" || result.has(key)) continue
+      if (dimension === "page" && !normalize(key, property)) continue
+      if (dimension === "date" && (!validDate(key) || key < startDate || key > endDate)) continue
+      if (dimension === "query" && (!key.trim() || key.length > 4096)) continue
+      const { clicks, impressions, position } = row
+      if (typeof impressions !== "number" || !Number.isSafeInteger(impressions) || impressions <= 0) continue
+      if (typeof clicks !== "number" || !Number.isSafeInteger(clicks) || clicks < 0) continue
+      const ctr = row.ctr ?? clicks / impressions
+      if (typeof ctr !== "number" || !Number.isFinite(ctr) || ctr < 0 || ctr > 1) continue
+      result.set(key, {
+        key,
+        clicks,
+        impressions,
+        ctr,
+        position:
+          !scope && typeof position === "number" && Number.isFinite(position) && position >= 1
+            ? position
+            : null,
+      })
+      if (!dimension || result.size >= rowLimit) break
+    }
+    return { rows: [...result.values()], firstIncompleteDate }
+  }
+
+  async topPages(
+    property: string,
+    range: { startDate: string; endDate: string },
+    signal?: AbortSignal,
+  ): Promise<SearchPage[]> {
+    const { startDate, endDate } = range
+    if (!validDate(startDate) || !validDate(endDate) || startDate > endDate) {
+      throw new GoogleError("invalid", "Revisa las fechas de la consulta de Search Console.")
+    }
+    const { rows = [] } = await this.#api(
+      propertyEndpoint(property) + "/searchAnalytics/query",
+      JSON.stringify({ startDate, endDate, dimensions: ["page"], rowLimit: pageLimit, dataState: "final" }),
+      signal,
+    )
+    if (!Array.isArray(rows)) throw temporaryError()
+    const pages = new Map<string, SearchPage>()
+    for (const row of rows) {
+      if (!object(row) || !Array.isArray(row.keys) || typeof row.keys[0] !== "string") continue
+      const { clicks, impressions } = row
+      if (typeof impressions !== "number" || !Number.isSafeInteger(impressions) || impressions <= 0) continue
+      if (typeof clicks !== "number" || !Number.isSafeInteger(clicks) || clicks < 0) continue
+      const url = normalize(row.keys[0], property)
+      if (url && !pages.has(url)) pages.set(url, { url, clicks, impressions })
+      if (pages.size === pageLimit) break
+    }
+    return [...pages.values()]
+  }
+
   async inspect(site: string, url: string, signal?: AbortSignal): Promise<Inspection> {
+    const inspectionUrl = validProperty(site) && normalize(url, site)
+    if (!inspectionUrl) throw new GoogleError("invalid", "Revisa la propiedad de Search Console y la URL.")
     const { inspectionResult } = await this.#api(
       inspectEndpoint,
       JSON.stringify({
         siteUrl: site,
-        inspectionUrl: url,
+        inspectionUrl,
         languageCode: "es",
       }),
       signal,
@@ -288,5 +420,38 @@ export class GoogleConsole {
     if (webUrl(link) && new URL(link).origin === "https://search.google.com")
       result.inspectionResultLink = link
     return result
+  }
+}
+
+const messages = {
+  auth: "Google rechazó la autorización en la última revisión. Puedes renovar el acceso en Configuración.",
+  permission: "Comprueba los permisos de la propiedad y la API de Search Console.",
+  quota: "Google ha limitado las consultas. Inténtalo más tarde.",
+  temporary: "No se pudo consultar Google. Inténtalo de nuevo más tarde.",
+  invalid: "Google rechazó la consulta. Revisa la propiedad y la URL.",
+}
+
+function status(verdict: string) {
+  if (verdict === "PASS") return "indexed"
+  if (verdict === "FAIL" || verdict === "NEUTRAL") return "excluded"
+  return "unknown"
+}
+
+export function googleEngine(client: Pick<GoogleConsole, "inspect">): InspectionEngine {
+  return {
+    provider: "google",
+    limits: googleLimits,
+    async inspect(property, url, signal) {
+      const detail = await client.inspect(property, url, signal)
+      return { status: status(detail.verdict), detail }
+    },
+    failure(error) {
+      const code = error instanceof GoogleError ? error.code : "temporary"
+      return {
+        error: messages[code],
+        stop: ["auth", "permission", "quota"].includes(code),
+        reconnect: code === "auth",
+      }
+    },
   }
 }

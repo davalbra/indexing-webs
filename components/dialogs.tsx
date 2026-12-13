@@ -1,7 +1,8 @@
 "use client"
 import { useEffect, useState, type ReactNode } from "react"
-import { Check, ExternalLink, FileText, Link2, ListPlus, RotateCw, Trash2, TriangleAlert } from "lucide-react"
-import { toast } from "sonner"
+import { ChevronRight, ExternalLink, Globe2, RotateCw, Star, Trash2, TriangleAlert } from "lucide-react"
+import { safeInspectionLink } from "@/shared/priorities"
+import { Badge } from "@/components/reui/badge"
 import { Alert, AlertDescription } from "@/components/reui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -22,15 +23,15 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
-import { Input } from "@/components/ui/input"
-import { Textarea } from "@/components/ui/textarea"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { State } from "./urls"
+import { YandexDetails } from "./yandex"
 import { date, errorText, num, post } from "@/lib/client"
-import { siteName, type History, type Summary } from "@/shared/model"
+import { propertyType, siteName, type History, type Site, type Summary } from "@/shared/model"
 
 import { GoogleMark } from "./google-mark"
+import { Importer, type ImportProps } from "./importer"
 
 export function Confirm({
   title,
@@ -80,13 +81,13 @@ function Problem({ message, retry }: { message: string; retry?: () => void }) {
   )
 }
 
-export function Connect() {
+export function Connect({ siteId }: { siteId?: number }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   async function connect() {
     setBusy(true)
     try {
-      const { url } = await post<{ url: string }>("connect")
+      const { url } = await post<{ url: string }>("connect", { siteId })
       window.location.assign(url)
     } catch (e) {
       setBusy(false)
@@ -122,181 +123,145 @@ export function Connect() {
   )
 }
 
-export function Properties({ onAdded }: { onAdded: (id: number) => Promise<void> }) {
+type PropertyProps = {
+  sites: Site[]
+  select: (property: string) => Promise<void>
+  connect: () => void
+  disabled: boolean
+}
+
+export function PropertyList({ sites, select, connect, disabled }: PropertyProps) {
   const [items, setItems] = useState<string[]>()
   const [attempt, retry] = useState(0)
   const [error, setError] = useState("")
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState("")
   useEffect(() => {
-    let ignore = false
-    post<{ properties: string[] }>("properties")
+    const controller = new AbortController()
+    post<{ properties: string[] }>("properties", {}, controller.signal)
       .then((r) => {
-        if (!ignore) setItems(r.properties)
+        if (!controller.signal.aborted) setItems(r.properties)
       })
       .catch((e) => {
-        if (!ignore) setError(errorText(e))
+        if (!controller.signal.aborted) setError(errorText(e))
       })
-    return () => {
-      ignore = true
-    }
+    return () => controller.abort()
   }, [attempt])
-  async function select(property: string) {
-    setBusy(true)
-    try {
-      const { id } = await post<{ id: number }>("add-site", { property })
-      await onAdded(id)
-    } catch (e) {
-      setError(errorText(e))
-      setBusy(false)
-    }
-  }
-  return (
-    <DialogContent>
-      <DialogHeader>
-        <DialogTitle>Añadir propiedad</DialogTitle>
-        <DialogDescription>Elige un dominio o prefijo verificado de Search Console.</DialogDescription>
-      </DialogHeader>
-      {error ? (
+
+  if (error)
+    return (
+      <div className="grid gap-3">
         <Problem
           message={error}
           retry={() => {
             setError("")
+            setItems(undefined)
             retry((n) => n + 1)
           }}
         />
-      ) : !items ? (
-        <Skeleton className="h-20" />
-      ) : !items.length ? (
-        <a
-          href="https://search.google.com/search-console"
-          className="text-primary underline"
-          target="_blank"
-          rel="noreferrer"
+        <Button className="justify-self-start" variant="outline" onClick={connect}>
+          <GoogleMark />
+          Renovar acceso a Google
+        </Button>
+      </div>
+    )
+  if (!items)
+    return (
+      <div className="grid gap-3" role="status">
+        <span className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Spinner />
+          Buscando propiedades en Google…
+        </span>
+        <Skeleton className="h-12" />
+        <Skeleton className="h-12" />
+      </div>
+    )
+  if (!items.length)
+    return (
+      <div className="grid justify-items-start gap-3">
+        <p className="text-muted-foreground">Google no devolvió propiedades para esta cuenta.</p>
+        <Button variant="outline" asChild>
+          <a href="https://search.google.com/search-console" target="_blank" rel="noreferrer">
+            Verificar una propiedad <ExternalLink />
+          </a>
+        </Button>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            setItems(undefined)
+            retry((n) => n + 1)
+          }}
         >
-          Verifica tu primera propiedad en Search Console
-        </a>
-      ) : (
-        <div className="grid max-h-[55vh] gap-2 overflow-y-auto">
-          {items.map((p) => (
-            <Button
-              key={p}
-              variant="outline"
-              className="justify-start"
-              disabled={busy}
-              onClick={() => select(p)}
-            >
-              <span className="truncate">{p}</span>
-            </Button>
-          ))}
-        </div>
-      )}
+          Volver a buscar
+        </Button>
+      </div>
+    )
+  return (
+    <div className="grid max-h-[55dvh] min-w-0 grid-cols-1 divide-y overflow-y-auto">
+      {items.map((property) => {
+        const monitored = sites.some((s) => s.property === property)
+        return (
+          <button
+            type="button"
+            key={property}
+            className="flex min-w-0 items-center gap-3 py-3.5 text-left transition-colors hover:text-primary disabled:opacity-60"
+            disabled={!!pending || disabled}
+            onClick={async () => {
+              setPending(property)
+              try {
+                await select(property)
+              } catch (e) {
+                setError(errorText(e))
+              } finally {
+                setPending("")
+              }
+            }}
+          >
+            <Globe2 className="size-5 shrink-0 text-muted-foreground" />
+            <span className="grid min-w-0 flex-1">
+              <span className="truncate font-medium" title={property}>
+                {siteName(property)}
+              </span>
+              <span className="text-xs text-muted-foreground">{propertyType(property)}</span>
+            </span>
+            {monitored && (
+              <Badge variant="secondary" radius="full">
+                En seguimiento
+              </Badge>
+            )}
+            {pending === property ? (
+              <Spinner />
+            ) : (
+              <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+            )}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+export function Properties(props: PropertyProps) {
+  return (
+    <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto">
+      <DialogHeader>
+        <DialogTitle>Añadir propiedad</DialogTitle>
+        <DialogDescription>Elige un dominio o prefijo de Search Console.</DialogDescription>
+      </DialogHeader>
+      <PropertyList {...props} />
     </DialogContent>
   )
 }
 
-export function AddUrls({ site, done }: { site: NonNullable<Summary["site"]>; done: () => Promise<void> }) {
-  const [kind, choose] = useState("manual")
-  const [input, setInput] = useState("")
-  const [error, setError] = useState("")
-  const [busy, setBusy] = useState(false)
-  async function submit() {
-    setBusy(true)
-    try {
-      const r = await post<{ added: number; duplicates: number; rejected: number }>("import", {
-        siteId: site.id,
-        kind,
-        input,
-      })
-      toast.success(num(r.added) + " URLs añadidas", {
-        description:
-          num(r.duplicates) + " duplicadas y " + num(r.rejected) + " inválidas o ajenas a la propiedad.",
-      })
-      await done()
-    } catch (e) {
-      setError(errorText(e))
-      setBusy(false)
-    }
-  }
-  const root = site.property.startsWith("sc-domain:")
-    ? "https://" + siteName(site.property) + "/"
-    : site.property
+export function AddUrls(props: Omit<ImportProps, "first">) {
   return (
-    <DialogContent className="sm:max-w-lg">
+    <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto sm:max-w-2xl">
       <DialogHeader>
         <DialogTitle>Añadir URLs</DialogTitle>
-        <DialogDescription>Propiedad seleccionada · {site.property}</DialogDescription>
+        <DialogDescription className="wrap-anywhere">
+          {siteName(props.site.property)} · Elige las páginas que quieres monitorear.
+        </DialogDescription>
       </DialogHeader>
-      <div className="flex flex-wrap gap-2">
-        {(
-          [
-            ["manual", "Lista", ListPlus],
-            ["sitemap", "Sitemap", Link2],
-            ["xml", "Archivo XML", FileText],
-          ] as const
-        ).map(([key, name, Icon]) => (
-          <Button
-            key={key}
-            variant={kind === key ? "secondary" : "outline"}
-            size="sm"
-            aria-pressed={kind === key}
-            onClick={() => {
-              choose(key)
-              setInput("")
-              setError("")
-            }}
-          >
-            <Icon />
-            {name}
-          </Button>
-        ))}
-      </div>
-      {kind === "manual" ? (
-        <label className="grid gap-2">
-          Una URL completa por línea
-          <Textarea
-            rows={7}
-            className="max-h-72"
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            placeholder={root + "\n" + root + "blog/"}
-          />
-        </label>
-      ) : kind === "sitemap" ? (
-        <label className="grid gap-2">
-          URL pública del sitemap
-          <Input
-            type="url"
-            value={input}
-            placeholder={root + "sitemap.xml"}
-            onChange={(event) => setInput(event.target.value)}
-          />
-        </label>
-      ) : (
-        <label className="grid gap-2">
-          Sitemap XML de hasta 4 MB
-          <Input
-            type="file"
-            accept=".xml,text/xml,application/xml"
-            onChange={async (event) => {
-              const file = event.target.files?.[0]
-              setInput("")
-              setError("")
-              if (file && file.size <= 4_000_000) setInput(await file.text())
-              else if (file) setError("Usa un XML de menos de 4 MB o indica la dirección del sitemap.")
-            }}
-          />
-        </label>
-      )}
-      <p className="text-xs text-muted-foreground">
-        Se omiten duplicados. Las nuevas URLs quedarán pendientes hasta la próxima revisión manual o
-        programada.
-      </p>
-      {error && <Problem message={error} />}
-      <DialogFooter>
-        <Button disabled={busy || !input.trim()} onClick={submit}>
-          {busy ? <Spinner /> : <Check />}Añadir al monitor
-        </Button>
-      </DialogFooter>
+      <Importer {...props} first={false} />
     </DialogContent>
   )
 }
@@ -315,16 +280,95 @@ const meanings: Record<string, string> = {
   DESKTOP: "Escritorio",
 }
 
+function BingDetails({ info, check, busy }: { info: History; check: () => void; busy: boolean }) {
+  const { bing } = info.page
+  const report = bing?.performance
+  return (
+    <section className="grid min-w-0 gap-3 rounded-lg border bg-muted/50 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">Microsoft Bing</h3>
+        {bing && (
+          <Button disabled={busy} variant="outline" size="sm" onClick={check}>
+            <RotateCw />
+            Revisar en Bing
+          </Button>
+        )}
+      </div>
+      {!bing ? (
+        <p className="text-muted-foreground">URL fuera del prefijo vinculado en Bing.</p>
+      ) : (
+        <>
+          {bing.error && <Problem message={bing.error} />}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <Badge variant="secondary">{bing.detail?.coverageState || "Pendiente"}</Badge>
+            {bing.detail?.httpStatus && <span>HTTP {bing.detail.httpStatus}</span>}
+            {bing.checkedAt && (
+              <span className="text-xs text-muted-foreground">Revisión del {date(bing.checkedAt)}</span>
+            )}
+          </div>
+          {bing.detail && (
+            <div className="grid gap-1 text-[13px] text-muted-foreground">
+              <p>Último rastreo · {date(bing.detail.lastCrawlTime ?? null)}</p>
+              <p>Descubrimiento · {date(bing.detail.discoveryTime ?? null)}</p>
+              <p>El rastreo por sí solo no confirma la indexación.</p>
+            </div>
+          )}
+          {report ? (
+            <div className="grid gap-2 border-t pt-3">
+              <dl className="flex flex-wrap gap-x-7 gap-y-2">
+                {[
+                  ["Posición media", report.position == null ? "—" : num(report.position)],
+                  ["Impresiones", num(report.impressions)],
+                  ["Clics", num(report.clicks)],
+                ].map(([key, value]) => (
+                  <div key={key}>
+                    <dt className="text-xs text-muted-foreground">{key}</dt>
+                    <dd className="font-semibold tabular-nums">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+              <span className="text-xs text-muted-foreground">
+                Informe de Bing del {date(report.date + "T12:00:00Z", false)}
+              </span>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              Sin datos de posición. La revisión del sitio en el resumen actualiza el informe.
+            </p>
+          )}
+          {info.bingEntries.length > 0 && (
+            <details className="text-[13px]">
+              <summary className="cursor-pointer font-medium">Historial de Bing</summary>
+              <div className="mt-2 grid max-h-36 gap-2 overflow-y-auto text-muted-foreground">
+                {info.bingEntries.map((entry, i) => (
+                  <div key={i} className="flex justify-between gap-2">
+                    <span>{date(entry.date)}</span>
+                    <span>{entry.coverage}</span>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
 export function Details({
   summary,
   id,
   check,
+  checkBing,
+  prioritize,
   remove,
   busy,
 }: {
   summary: Summary
   id: number
   check: () => void
+  checkBing: () => void
+  prioritize: (enabled: boolean) => void
   remove: () => void
   busy: boolean
 }) {
@@ -346,8 +390,33 @@ export function Details({
     }
   }, [summary, id, attempt])
   const d = info?.detail
+  const priority = summary.priorities.some((item) => item.pageId === id)
+  const link = safeInspectionLink(d?.inspectionResultLink)
+  const comparing = !!(summary.bing.site || summary.yandex.site)
+  const fields = info && (
+    <>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 max-sm:grid-cols-1 max-sm:gap-y-1 max-sm:[&_dt]:mt-2 gap-y-2 border-y py-4 text-[13px]">
+        {[
+          ["Última revisión", date(info.page.checkedAt)],
+          ["Último rastreo", date(info.page.lastCrawl)],
+          ["Rastreador", d?.crawledAs],
+          ["Robots.txt", d?.robotsTxtState],
+          ["Indexación", d?.indexingState],
+          ["Descarga", d?.pageFetchState],
+          ["Canónica declarada", d?.userCanonical],
+          ["Canónica de Google", d?.googleCanonical],
+          ["Sitemaps", d?.sitemap?.join(", ")],
+        ].map(([field, val]) => (
+          <div key={field} className="contents">
+            <dt className="text-muted-foreground">{field}</dt>
+            <dd className="min-w-0 wrap-anywhere">{val ? meanings[val] || val : "Sin datos"}</dd>
+          </div>
+        ))}
+      </dl>
+    </>
+  )
   return (
-    <DialogContent className="max-h-[88dvh] overflow-y-auto sm:max-w-xl">
+    <DialogContent className="max-h-[88dvh] grid-cols-1 overflow-y-auto sm:max-w-xl">
       <DialogHeader>
         <DialogTitle>Inspección de URL</DialogTitle>
         <DialogDescription className="break-all">
@@ -367,40 +436,53 @@ export function Details({
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2">
+            {comparing && <strong>Google</strong>}
             <State status={info.page.status} />
             {info.page.coverage}
           </div>
           {info.page.error && <Problem message={info.page.error} />}
-          <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 border-y py-4 text-[13px]">
-            {[
-              ["Última revisión", date(info.page.checkedAt)],
-              ["Último rastreo", date(info.page.lastCrawl)],
-              ["Rastreador", d?.crawledAs],
-              ["Robots.txt", d?.robotsTxtState],
-              ["Indexación", d?.indexingState],
-              ["Descarga", d?.pageFetchState],
-              ["Canónica declarada", d?.userCanonical],
-              ["Canónica de Google", d?.googleCanonical],
-              ["Sitemaps", d?.sitemap?.join(", ")],
-            ].map(([field, val]) => (
-              <div key={field} className="contents">
-                <dt className="text-muted-foreground">{field}</dt>
-                <dd className="min-w-0 break-words">{val ? meanings[val] || val : "Sin datos"}</dd>
-              </div>
-            ))}
-          </dl>
-          {d?.inspectionResultLink && (
-            <a
-              className="flex items-center gap-1 text-primary"
-              target="_blank"
-              rel="noreferrer"
-              href={d.inspectionResultLink}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              aria-pressed={priority}
+              onClick={() => prioritize(!priority)}
             >
-              Abrir en Search Console <ExternalLink className="size-4" />
-            </a>
+              <Star className={priority ? "fill-current" : ""} />
+              {priority ? "Quitar prioridad" : "Priorizar en Google"}
+            </Button>
+            {link && (
+              <a
+                className="flex items-center gap-1 text-primary hover:underline"
+                target="_blank"
+                rel="noreferrer"
+                href={link}
+              >
+                Abrir en Search Console <ExternalLink className="size-4" />
+              </a>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            La prioridad guarda esta URL en el resumen. Las solicitudes de indexación se hacen en Search
+            Console.
+          </p>
+          {summary.bing.site && (
+            <BingDetails info={info} busy={busy || !summary.bing.configured} check={checkBing} />
+          )}
+          {summary.yandex.site && <YandexDetails info={info} />}
+          {comparing ? (
+            <details className="grid min-w-0 gap-2">
+              <summary className="cursor-pointer font-semibold">Detalles técnicos de Google</summary>
+              {fields}
+            </details>
+          ) : (
+            fields
           )}
           <div className="grid gap-2">
-            <h3 className="font-semibold">Últimas revisiones</h3>
+            <h3 className="font-semibold">
+              {comparing ? "Últimas revisiones de Google" : "Últimas revisiones"}
+            </h3>
             {!info.entries.length ? (
               <p className="text-muted-foreground">Sin revisiones todavía.</p>
             ) : (
@@ -420,7 +502,7 @@ export function Details({
           <DialogFooter>
             <Confirm
               title="¿Quitar esta URL?"
-              description="Se eliminarán la URL y sus revisiones del monitor. Los datos de Google no se modifican."
+              description="Se eliminarán la URL y su historial de todos los motores en Indexa. Los buscadores conservarán sus datos."
               action="Quitar URL"
               onConfirm={remove}
             >
@@ -430,7 +512,8 @@ export function Details({
               </Button>
             </Confirm>
             <Button onClick={check} disabled={busy}>
-              {busy ? <Spinner /> : <RotateCw />}Revisar URL
+              {busy ? <Spinner /> : <RotateCw />}
+              {comparing ? "Revisar en Google" : "Revisar URL"}
             </Button>
           </DialogFooter>
         </>

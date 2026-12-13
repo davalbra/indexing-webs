@@ -14,6 +14,7 @@ import { errorText, post } from "@/lib/client"
 
 const messages: Record<string, string> = {
   expired: "La autorización caducó. Inténtalo de nuevo.",
+  cancelled: "Se canceló la autorización de Google. Puedes volver a intentarlo.",
   denied: "Esta cuenta no tiene acceso al panel.",
   failed: "No se pudo autorizar a Google. Comprueba los permisos e inténtalo de nuevo.",
   database: "No se pudo guardar la conexión. Comprueba que Postgres esté configurado.",

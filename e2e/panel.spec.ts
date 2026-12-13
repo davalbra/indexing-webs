@@ -35,22 +35,34 @@ test("la configuración se adapta a móvil y tema oscuro", async ({ page }) => {
   }
 })
 
-test("sin autorización no se puede iniciar el cron ni acceder a datos privados", async ({ request }) => {
+test("sin autorización no se puede iniciar el cron ni acceder a datos privados", async ({
+  request,
+  baseURL,
+}) => {
   const cron = await request.get("/api/cron")
   expect(cron.status()).toBe(401)
   for (const action of [
     "summary",
     "properties",
+    "add-site",
+    "sources",
+    "preview",
     "pages",
+    "history",
     "inspect",
+    "brave-check",
+    "indexnow-enable",
+    "indexnow-disable",
+    "indexnow-check",
     "import",
     "schedule",
     "remove",
     "disconnect",
+    "logout",
   ]) {
     const result = await request.post("/api/" + action, {
       data: { siteId: 1 },
-      headers: { origin: "http://127.0.0.1:3400" },
+      headers: { origin: baseURL! },
     })
     expect([401, 503]).toContain(result.status())
     expect(await result.text()).not.toMatch(/postgres:|refresh_token|encrypted_token/)

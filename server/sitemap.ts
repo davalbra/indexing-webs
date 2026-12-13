@@ -1,16 +1,10 @@
-import dns from "node:dns/promises"
-import { once } from "node:events"
-import type { IncomingMessage } from "node:http"
-import https from "node:https"
-import { gunzipSync } from "node:zlib"
 import { XMLParser, XMLValidator } from "fast-xml-parser"
-import ipaddr from "ipaddr.js"
+import { PublicHttpsError, readPublicHttps } from "./public-https.ts"
 
 const MAX_FILES = 20
 const MAX_URLS = 10_000
 const MAX_FILE_BYTES = 5 * 1024 * 1024
 const MAX_TOTAL_BYTES = 16 * 1024 * 1024
-const GLOBAL_IPV6 = ipaddr.IPv6.parseCIDR("2000::/3")
 
 export class SitemapError extends Error {}
 
@@ -67,62 +61,15 @@ function sitemapUrl(input: string, belongs: (url: string) => boolean): string {
   return url.href
 }
 
-function isPublic(address: string): boolean {
-  const ip = ipaddr.parse(address)
-  return ip.range() === "unicast" && (ip instanceof ipaddr.IPv4 || ip.match(GLOBAL_IPV6))
-}
-
-async function download(url: URL, signal: AbortSignal, limit: number): Promise<Buffer> {
-  const hostname = url.hostname.replace(/^\[|\]$/g, "")
-  const addresses = await Promise.race([
-    dns.lookup(hostname, { all: true }),
-    once(signal, "abort").then((): never => {
-      throw signal.reason
-    }),
-  ])
-  if (!addresses.length || !addresses.every((item) => isPublic(item.address))) {
-    throw new SitemapError("El sitemap debe estar alojado en una dirección IP pública.")
-  }
-  // Conserva el nombre para TLS y fija la IP verificada sin reutilizar conexiones.
-  const { address, family } = addresses.find((item) => item.family === 4) ?? addresses[0]
-  const response = await new Promise<IncomingMessage>((resolve, reject) => {
-    https
-      .get(
-        url,
-        {
-          signal,
-          agent: false,
-          family,
-          lookup: (_host, _options, done) => done(null, address, family),
-        },
-        resolve,
-      )
-      .on("error", reject)
-  })
-  if (response.statusCode !== 200) {
-    response.destroy()
-    throw new SitemapError("El servidor debe responder con HTTP 200 sin redirecciones.")
-  }
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of response) {
-    size += chunk.length
-    if (size > limit) throw new SitemapError("La descarga de sitemaps supera el tamaño permitido.")
-    chunks.push(chunk)
-  }
-  const data = Buffer.concat(chunks)
-  if (data[0] !== 0x1f || data[1] !== 0x8b) return data
-  try {
-    return gunzipSync(data, { maxOutputLength: limit })
-  } catch {
-    throw new SitemapError("El sitemap gzip no es válido o supera el tamaño permitido.")
-  }
-}
-
-export async function readSitemap(url: string, belongs: (url: string) => boolean): Promise<string[]> {
+export async function readSitemap(
+  url: string,
+  belongs: (url: string) => boolean,
+  signal?: AbortSignal,
+): Promise<string[]> {
   const files = new Set([sitemapUrl(url, belongs)])
   const pages = new Set<string>()
-  const deadline = AbortSignal.timeout(30_000)
+  const timeout = AbortSignal.timeout(30_000)
+  const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout
   let remaining = MAX_TOTAL_BYTES
   // Set visita también los enlaces que se añaden al recorrer cada índice.
   for (const file of files) {
@@ -130,11 +77,15 @@ export async function readSitemap(url: string, belongs: (url: string) => boolean
     const signal = AbortSignal.any([deadline, AbortSignal.timeout(10_000)])
     let data
     try {
-      signal.throwIfAborted()
-      data = await download(new URL(file), signal, Math.min(remaining, MAX_FILE_BYTES))
+      const response = await readPublicHttps(new URL(file), signal, Math.min(remaining, MAX_FILE_BYTES))
+      if (response.statusCode !== 200) {
+        throw new SitemapError("El servidor debe responder con HTTP 200 sin redirecciones.")
+      }
+      data = response.data
     } catch (error) {
       if (signal.aborted) throw new SitemapError("Se agotó el tiempo de descarga del sitemap.")
       if (error instanceof SitemapError) throw error
+      if (error instanceof PublicHttpsError) throw new SitemapError(error.message)
       throw new SitemapError("No se pudo descargar el sitemap. Comprueba que sea público y accesible.")
     }
     remaining -= data.length

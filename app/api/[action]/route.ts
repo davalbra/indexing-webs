@@ -1,32 +1,20 @@
 import { cookies } from "next/headers"
 import { NextResponse, type NextRequest } from "next/server"
-import { InputError, seal, settings } from "@/server/security"
+import { InputError, integer, seal, settings } from "@/server/security"
 import { GoogleConsole, GoogleError } from "@/server/google"
+import { BingError } from "@/server/bing"
+import { YandexError } from "@/server/yandex"
+import { BraveError } from "@/server/brave"
+import { IndexNowError } from "@/server/indexnow"
 import { cookieOptions, oauthName, session, sessionName } from "@/server/session"
-import {
-  connection,
-  database,
-  history,
-  importPages,
-  listPages,
-  removePage,
-  siteById,
-  summary,
-} from "@/server/database"
-import { normalize } from "@/server/urls"
-import { parseSitemap, readSitemap, SitemapError } from "@/server/sitemap"
-import { runChecks } from "@/server/monitor"
-import type { PageQuery } from "@/shared/model"
+import { connection, database, summary } from "@/server/database"
+import { siteAction } from "@/server/site-actions"
+import { SitemapError } from "@/server/sitemap"
+import { maxRequestBytes } from "@/shared/model"
 
 export const maxDuration = 300
 const json = (data: unknown, status = 200) =>
   NextResponse.json(data, { status, headers: { "Cache-Control": "private, no-store" } })
-
-function number(value: unknown, min = 1, max = 2147483647) {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max)
-    throw new InputError("Número no válido.")
-  return value
-}
 
 async function body(request: NextRequest) {
   const bad = new InputError("Envía un objeto JSON de hasta 4 MB.")
@@ -38,7 +26,7 @@ async function body(request: NextRequest) {
   while (true) {
     const { done, value } = await reader.read()
     if (done) break
-    if ((size += value.byteLength) > 4_000_000) {
+    if ((size += value.byteLength) > maxRequestBytes) {
       await reader.cancel()
       throw bad
     }
@@ -57,11 +45,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (request.headers.get("origin") !== config.origin)
       return json({ error: "Abre el panel desde la dirección configurada en APP_URL." }, 403)
     if (action === "connect") {
+      const data = request.body ? await body(request) : {}
+      const siteId = data.siteId === undefined ? undefined : integer(data.siteId)
       const { url, state, verifier } = new GoogleConsole(config).begin(config.redirectUri)
       const response = json({ url })
       response.cookies.set(
         oauthName,
-        seal("oauth", { state, verifier, expires: Date.now() + 600000 }),
+        seal("oauth", { state, verifier, siteId, expires: Date.now() + 600000 }),
         cookieOptions(600),
       )
       return response
@@ -78,7 +68,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       jar.delete(oauthName)
       return json({ done: true })
     }
-    if (action === "summary") return json(await summary(db, data.siteId ? number(data.siteId) : undefined))
+    if (action === "summary") return json(await summary(db, data.siteId ? integer(data.siteId) : undefined))
     if (action === "properties" || action === "add-site") {
       const properties = await (await connection(db)).listSites()
       if (action === "properties") return json({ properties })
@@ -90,58 +80,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       )
       return json(rows[0])
     }
-    const id = number(data.siteId)
-    if (action === "pages") {
-      if (
-        typeof data.search !== "string" ||
-        data.search.length > 2048 ||
-        typeof data.status !== "string" ||
-        !["all", "indexed", "excluded", "pending", "unknown", "unconfirmed", "errors"].includes(data.status)
-      )
-        throw new InputError("Filtro no válido.")
-      return json(
-        await listPages(db, id, {
-          search: data.search,
-          status: data.status as PageQuery["status"],
-          offset: number(data.offset, 0),
-          limit: number(data.limit, 1, 100),
-        }),
-      )
-    }
-    if (action === "history") return json(await history(db, id, number(data.pageId)))
-    const site = await siteById(db, id)
-    if (action === "schedule") {
-      if (typeof data.enabled !== "boolean") throw new InputError("Indica si quieres activar el monitoreo.")
-      await db.query("UPDATE sites SET enabled=$1 WHERE id=$2", [data.enabled, id])
-      return json({ enabled: data.enabled })
-    }
-    if (action === "import") {
-      const input = data.input
-      if (typeof input !== "string" || !input.trim()) throw new InputError("Añade al menos una URL.")
-      let urls: string[]
-      if (data.kind === "sitemap") {
-        urls = await readSitemap(input.trim(), (url) => !!normalize(url, site.property))
-      } else if (data.kind === "xml") {
-        const sitemap = parseSitemap(input)
-        if (sitemap.type !== "urlset")
-          throw new InputError("Para cargar un índice introduce su dirección HTTPS en Sitemap.")
-        urls = sitemap.urls
-      } else if (data.kind === "manual") {
-        urls = input
-          .split(/\r?\n/)
-          .map((s) => s.trim())
-          .filter(Boolean)
-      } else throw new InputError("Elige un método de importación.")
-      return json(await importPages(db, site, urls))
-    }
-    if (action === "remove") return json(await removePage(db, id, number(data.pageId)))
-    if (action === "inspect") {
-      const urlId = data.pageId === undefined ? undefined : number(data.pageId)
-      return json(await runChecks(db, await connection(db), { siteId: id, urlId, budgetMs: 240000 }))
-    }
-    return json({ error: "Operación desconocida." }, 404)
+    const result = await siteAction(db, action, data, request.signal)
+    return result === undefined ? json({ error: "Operación desconocida." }, 404) : json(result)
   } catch (error) {
-    if (error instanceof InputError || error instanceof SitemapError || error instanceof GoogleError)
+    if (
+      error instanceof InputError ||
+      error instanceof SitemapError ||
+      error instanceof GoogleError ||
+      error instanceof BingError ||
+      error instanceof BraveError ||
+      error instanceof IndexNowError ||
+      error instanceof YandexError
+    )
       return json({ error: error.message }, 400)
     if (error instanceof SyntaxError) return json({ error: "Los datos enviados no son válidos." }, 400)
     return json(

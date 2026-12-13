@@ -7,20 +7,30 @@ import { cookieOptions, oauthName, sessionName } from "@/server/session"
 export async function GET(request: NextRequest) {
   const config = settings()
   if (!config) return new Response("Conexión sin configurar.", { status: 503 })
+  const state = unseal<{ state: string; verifier: string; siteId?: number; expires: number }>(
+    "oauth",
+    request.cookies.get(oauthName)?.value,
+  )
   const redirect = (value: string) => {
-    const response = NextResponse.redirect(config.origin + "/?google=" + value, 303)
+    const target = new URL(config.origin)
+    target.searchParams.set("google", value)
+    if (state?.siteId) target.searchParams.set("site", String(state.siteId))
+    const response = NextResponse.redirect(target, 303)
     response.headers.set("Cache-Control", "no-store")
     response.cookies.delete(oauthName)
     return response
   }
-  const state = unseal<{ state: string; verifier: string; expires: number }>(
-    "oauth",
-    request.cookies.get(oauthName)?.value,
-  )
   if (!state || state.expires < Date.now()) return redirect("expired")
+  const params = request.nextUrl.searchParams
+  if (
+    params.getAll("state").length === 1 &&
+    params.get("state") === state.state &&
+    params.get("error") === "access_denied"
+  )
+    return redirect("cancelled")
   try {
     const { refreshToken, subject } = await new GoogleConsole(config).finish(
-      request.nextUrl.searchParams,
+      params,
       { ...state, redirectUri: config.redirectUri },
       config.owner,
     )

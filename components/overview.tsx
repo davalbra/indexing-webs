@@ -1,35 +1,24 @@
 "use client"
 
 import { useId, useState } from "react"
-import {
-  ArrowDownRight,
-  ArrowUpRight,
-  CalendarDays,
-  CircleCheck,
-  CircleDashed,
-  CircleMinus,
-  Files,
-  ChartNoAxesCombined,
-} from "lucide-react"
+import { CalendarDays, ChevronRight, CircleCheck, Clock3, ListFilter, TriangleAlert } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Badge } from "@/components/reui/badge"
 import { num } from "@/lib/client"
 import { total, type Counts, type PageQuery, type Summary } from "@/shared/model"
 
-type Metric = "total" | "indexed" | "excluded" | "pending"
+type Metric = "total" | "indexed"
 type Point = Summary["series"][number]
-type Filter = (status: PageQuery["status"]) => void
+type Filter = (status: PageQuery["status"], coverage?: string) => void
 
 const metrics = [
-  { key: "total", title: "URLs monitoreadas", icon: Files, status: "all" },
-  { key: "indexed", title: "Indexadas", icon: CircleCheck, status: "indexed" },
-  { key: "excluded", title: "Sin indexar", icon: CircleMinus, status: "excluded" },
-  { key: "pending", title: "Por revisar", icon: CircleDashed, status: "unconfirmed" },
+  { key: "total", title: "URLs monitoreadas" },
+  { key: "indexed", title: "Indexadas" },
 ] as const
-const color = (key: Metric) => "var(--chart-" + key + ")"
-const value = (c: Counts, key: Metric) =>
-  key === "total" ? total(c) : key === "pending" ? c.pending + c.unknown : c[key]
+const color = (key: keyof Counts | "total") => "var(--chart-" + key + ")"
+const value = (c: Counts, key: Metric) => (key === "total" ? total(c) : c.indexed)
 const shortDay = (day: string) =>
   new Date(day + "T12:00:00Z")
     .toLocaleDateString("es-EC", { timeZone: "UTC", day: "numeric", month: "short" })
@@ -71,84 +60,8 @@ function Trace({ coords, metric, shade = 0.14 }: { coords: number[][]; metric: M
   )
 }
 
-function Spark({ points, metric }: { points: Point[]; metric: Metric }) {
-  const data = points.slice(-16).map((c) => value(c, metric))
-  const min = Math.min(...data),
-    span = Math.max(...data) - min
-  if (data.length < 2) return null
-  const coords = data.map((n, i) => [(i * 100) / (data.length - 1), span ? 80 - ((n - min) * 70) / span : 50])
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 100 100"
-      preserveAspectRatio="none"
-      className="h-10 w-full max-w-25 min-w-0 overflow-visible"
-    >
-      <Trace coords={coords} metric={metric} shade={0.21} />
-    </svg>
-  )
-}
-
-function Metrics({ counts, points, onFilter }: { counts: Counts; points: Point[]; onFilter: Filter }) {
-  return (
-    <div className="grid grid-cols-2 gap-3 md:gap-4 lg:grid-cols-4">
-      {metrics.map(({ key, title, icon: Icon, status }) => {
-        const current = value(counts, key)
-        const delta = points.length > 1 ? current - value(points[0], key) : 0
-        const good = key === "indexed" || key === "total" ? delta > 0 : delta < 0
-        return (
-          <Card key={key}>
-            <CardContent>
-              <button
-                className="flex w-full flex-col gap-3 text-left"
-                onClick={() => onFilter(status)}
-                title={"Ver " + title.toLowerCase()}
-              >
-                <span className="flex items-center gap-2 font-medium text-muted-foreground max-sm:text-xs">
-                  <span
-                    className="flex size-8 shrink-0 items-center justify-center rounded-full max-sm:size-6"
-                    style={{
-                      color: color(key),
-                      background: "color-mix(in srgb, " + color(key) + " 12%,transparent)",
-                    }}
-                  >
-                    <Icon className="size-[18px] max-sm:size-4" strokeWidth={2.2} />
-                  </span>
-                  {title}
-                </span>
-                <span className="flex w-full items-end justify-between gap-3">
-                  <span className="flex shrink-0 items-center gap-2 max-sm:flex-col max-sm:items-start max-sm:gap-1">
-                    <span className="text-3xl font-semibold tracking-tight tabular-nums max-sm:text-2xl">
-                      {num(current)}
-                    </span>
-                    {delta !== 0 && (
-                      <Badge variant={good ? "success-light" : "destructive-light"} radius="full">
-                        {delta > 0 ? <ArrowUpRight /> : <ArrowDownRight />}
-                        <span className="sr-only">{delta > 0 ? "Aumento de " : "Descenso de "}</span>
-                        {num(Math.abs(delta))}
-                      </Badge>
-                    )}
-                  </span>
-                  <Spark points={points} metric={key} />
-                </span>
-              </button>
-            </CardContent>
-          </Card>
-        )
-      })}
-    </div>
-  )
-}
-
 function Trend({ points }: { points: Point[] }) {
   const [active, setActive] = useState<number | null>(null)
-  if (points.length < 2)
-    return (
-      <div className="flex h-56 flex-col items-center justify-center gap-3 text-center text-muted-foreground">
-        <ChartNoAxesCombined className="size-8" />
-        <p>La evolución aparecerá cuando haya registros de dos días distintos.</p>
-      </div>
-    )
   const first = points[0].day
   const span = daysApart(first, points.at(-1)!.day)
   const min = Math.min(...points.map((p) => p.indexed)),
@@ -166,7 +79,7 @@ function Trend({ points }: { points: Point[] }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
-        {metrics.slice(0, 2).map((m) => (
+        {metrics.map((m) => (
           <span key={m.key} className="flex items-center gap-1.5">
             <span className="size-2.5 rounded-full" style={{ background: color(m.key) }} />
             {m.title}
@@ -303,63 +216,153 @@ function describe(p: Point) {
   return shortDay(p.day) + ", " + num(total(p)) + " URLs, " + num(p.indexed) + " indexadas."
 }
 
+const categories = [
+  { key: "indexed", title: "Indexadas" },
+  { key: "excluded", title: "Sin indexar" },
+  { key: "pending", title: "Pendientes" },
+  { key: "unknown", title: "Sin veredicto" },
+] as const
+
+function percent(part: number, whole: number) {
+  return (part / whole).toLocaleString("es-EC", { style: "percent", maximumFractionDigits: 1 })
+}
+
 function Coverage({ counts, onFilter }: { counts: Counts; onFilter: Filter }) {
   const count = total(counts)
-  const parts = metrics.slice(1).map((m) => ({ ...m, n: value(counts, m.key) }))
-  const pct = (n: number) =>
-    (count ? (n * 100) / count : 0).toLocaleString("es-EC", { maximumFractionDigits: 1 }) + "%"
+  const reviewed = counts.indexed + counts.excluded
+  const parts = categories.filter((c) => c.key !== "unknown" || counts.unknown > 0)
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Cobertura actual</CardTitle>
+    <Card className="min-w-0">
+      <CardHeader className="flex flex-wrap items-center justify-between gap-2">
+        <CardTitle>Cobertura en Google</CardTitle>
+        <Button variant="ghost" size="sm" onClick={() => onFilter("all")}>
+          {num(count)} {count === 1 ? "URL" : "URLs"} <ChevronRight />
+        </Button>
       </CardHeader>
-      <CardContent className="flex flex-1 flex-col items-center justify-center gap-4">
-        <div className="relative size-40">
+      <CardContent className="flex flex-1 items-center justify-center gap-3 min-[430px]:gap-4 sm:gap-8 lg:gap-5 xl:gap-8">
+        <div className="relative size-26 shrink-0 min-[375px]:size-30 sm:size-36 xl:size-40">
           <svg className="size-full -rotate-90" viewBox="0 0 120 120" aria-hidden="true">
-            <circle r="50" cx="60" cy="60" fill="none" stroke="var(--muted)" strokeWidth="12" />
-            {parts
-              .filter((p) => p.n > 0)
-              .map((p) => {
-                const pos = (parts.slice(0, parts.indexOf(p)).reduce((sum, c) => sum + c.n, 0) * 100) / count
-                const size = (p.n * 100) / count
-                const gap = size === 100 ? 0 : Math.min(0.7, size / 2)
-                return (
-                  <circle
-                    key={p.key}
-                    r="50"
-                    cx="60"
-                    cy="60"
-                    fill="none"
-                    pathLength="100"
-                    strokeWidth="12"
-                    stroke={color(p.key)}
-                    strokeDasharray={size - gap + " " + (100 - size + gap)}
-                    strokeDashoffset={-pos - gap / 2}
-                  />
-                )
-              })}
+            <circle r="52" cx="60" cy="60" fill="none" stroke="var(--muted)" strokeWidth="11" />
+            {parts.map(({ key }, index) => {
+              if (!counts[key]) return null
+              const position =
+                (parts.slice(0, index).reduce((sum, p) => sum + counts[p.key], 0) / count) * 100
+              const size = (counts[key] * 100) / count
+              const gap = size === 100 ? 0 : Math.min(0.85, size / 2)
+              return (
+                <circle
+                  key={key}
+                  r="52"
+                  cx="60"
+                  cy="60"
+                  fill="none"
+                  pathLength="100"
+                  strokeWidth="11"
+                  stroke={color(key)}
+                  strokeDasharray={size - gap + " " + (100 - size + gap)}
+                  strokeDashoffset={-position - gap / 2}
+                />
+              )
+            })}
           </svg>
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-0.5">
-            <span className="text-[26px] leading-tight font-semibold tracking-tight tabular-nums">
-              {count ? pct(counts.indexed) : "—"}
+            <span className="text-lg font-semibold tracking-tight tabular-nums sm:text-2xl">
+              {reviewed ? percent(counts.indexed, count) : "—"}
             </span>
-            <span className="text-xs text-muted-foreground">Indexadas</span>
+            <span className="text-xs text-muted-foreground">{reviewed ? "Indexadas" : "Sin veredicto"}</span>
           </div>
         </div>
-        <div className="grid w-full gap-2">
-          {parts.map((p) => (
+        <div className="grid w-full min-w-0 divide-y">
+          {parts.map(({ key, title }) => (
             <button
-              key={p.key}
-              className="flex items-center gap-2 text-[13px] transition-colors hover:text-primary"
-              onClick={() => onFilter(p.status)}
+              type="button"
+              className="flex items-center gap-2 py-2.5 text-left transition-colors sm:py-3 hover:text-primary disabled:cursor-default disabled:text-muted-foreground"
+              key={key}
+              disabled={!counts[key]}
+              onClick={() => onFilter(key)}
             >
-              <span className="size-2.5 rounded-full" style={{ background: color(p.key) }} />
-              {p.title}
-              <span className="ml-auto font-semibold tabular-nums">{num(p.n)}</span>
-              <span className="w-14 text-right text-muted-foreground tabular-nums">{pct(p.n)}</span>
+              <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: color(key) }} />
+              <span className="min-w-0 flex-1">{title}</span>
+              <span className="font-semibold tabular-nums">{num(counts[key])}</span>
+              <span className="w-14 text-right text-xs text-muted-foreground tabular-nums max-[480px]:hidden">
+                {percent(counts[key], count)}
+              </span>
+              <ChevronRight className="size-3.5 text-muted-foreground max-sm:hidden" />
             </button>
           ))}
         </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+function Reasons({ summary, onFilter }: { summary: Summary; onFilter: Filter }) {
+  const { counts, exclusions, errors } = summary
+  const pending = counts.pending + counts.unknown
+  const complete = !pending && !errors
+  return (
+    <Card className="min-w-0">
+      <CardHeader className="flex flex-wrap items-center justify-between gap-2">
+        <CardTitle>{counts.excluded ? "Motivos de exclusión" : "Estado de la revisión"}</CardTitle>
+        {counts.excluded > 0 && (
+          <Button size="sm" variant="ghost" onClick={() => onFilter("excluded")}>
+            <ListFilter /> Ver {num(counts.excluded)} {counts.excluded === 1 ? "URL" : "URLs"}
+          </Button>
+        )}
+      </CardHeader>
+      <CardContent className="flex flex-1 flex-col justify-center gap-3">
+        {exclusions.length > 0 ? (
+          <div className="grid max-h-52 gap-1 overflow-y-auto">
+            {exclusions.map(({ coverage, count }) => (
+              <button
+                key={coverage}
+                type="button"
+                onClick={() => onFilter("excluded", coverage)}
+                className="group grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-2 py-2 text-left transition-colors hover:text-primary"
+              >
+                <span className="font-medium wrap-anywhere">{coverage}</span>
+                <span className="font-semibold tabular-nums">{num(count)}</span>
+                <ChevronRight className="size-4 text-muted-foreground transition-colors group-hover:text-primary" />
+                <span
+                  aria-hidden="true"
+                  className="col-span-full flex h-2 overflow-hidden rounded-full bg-muted"
+                >
+                  <span
+                    className="rounded-full bg-primary"
+                    style={{ width: (100 * count) / counts.excluded + "%" }}
+                  />
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-start gap-3">
+            <Badge variant={complete ? "success-light" : "secondary"} radius="full" size="xl">
+              {complete ? <CircleCheck /> : <Clock3 />} {complete ? "Al día" : "En seguimiento"}
+            </Badge>
+            <div className="grid gap-1">
+              <p className="font-medium">
+                {complete ? "Google ha indexado todas las URLs" : "Aún faltan resultados"}
+              </p>
+              <p className="text-sm text-muted-foreground">
+                {complete
+                  ? "Aquí verás los motivos si alguna página sale del índice."
+                  : "Consulta las páginas pendientes o revisa los errores de la última consulta."}
+              </p>
+            </div>
+          </div>
+        )}
+        {errors > 0 ? (
+          <Button variant="outline" size="sm" className="self-start" onClick={() => onFilter("errors")}>
+            <TriangleAlert /> {num(errors)} con error de consulta
+          </Button>
+        ) : (
+          exclusions.length > 0 && (
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Selecciona un motivo para ver las páginas afectadas.
+            </p>
+          )
+        )}
       </CardContent>
     </Card>
   )
@@ -375,21 +378,26 @@ export function Overview({
   today: string
 }) {
   const [days, setDays] = useState("30")
-  const points = summary.series.filter((p) => daysApart(p.day, today) < Number(days))
+  const period = (n: number) => summary.series.filter((p) => daysApart(p.day, today) < n)
+  const choices = [7, 30, 90].filter((n) => period(n).length > 1)
+  const range = choices.includes(Number(days)) ? Number(days) : choices[0]
   return (
     <>
-      <Metrics counts={summary.counts} points={points} onFilter={onFilter} />
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,2.2fr)_minmax(280px,1fr)]">
-        <Card>
-          <CardHeader className="flex items-center justify-between gap-2">
-            <CardTitle>Evolución del indexado</CardTitle>
-            <Select value={days} onValueChange={setDays}>
+      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+        <Coverage counts={summary.counts} onFilter={onFilter} />
+        <Reasons summary={summary} onFilter={onFilter} />
+      </div>
+      {range && (
+        <Card className="min-w-0">
+          <CardHeader className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle>Evolución de la indexación en Google</CardTitle>
+            <Select value={String(range)} onValueChange={setDays}>
               <SelectTrigger aria-label="Período" size="sm">
                 <CalendarDays />
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {[7, 30, 90].map((n) => (
+                {choices.map((n) => (
                   <SelectItem key={n} value={String(n)}>
                     Últimos {n} días
                   </SelectItem>
@@ -398,11 +406,10 @@ export function Overview({
             </Select>
           </CardHeader>
           <CardContent>
-            <Trend key={days} points={points} />
+            <Trend key={range} points={period(range)} />
           </CardContent>
         </Card>
-        <Coverage counts={summary.counts} onFilter={onFilter} />
-      </div>
+      )}
     </>
   )
 }

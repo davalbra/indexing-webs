@@ -65,6 +65,7 @@
   --chart-indexed: #11b38a;
   --chart-excluded: #f36c7e;
   --chart-pending: #f7b64d;
+  --chart-unknown: #99a0b5;
   --success-foreground: #047455;
   --warning-foreground: #955208;
 }

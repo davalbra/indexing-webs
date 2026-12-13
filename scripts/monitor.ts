@@ -1,5 +1,5 @@
-import { connection, database } from "../server/database.ts"
-import { runChecks } from "../server/monitor.ts"
+import { database } from "../server/database.ts"
+import { runScheduled } from "../server/scheduled.ts"
 import { settings } from "../server/security.ts"
 import { setTimeout as wait } from "node:timers/promises"
 
@@ -12,7 +12,7 @@ const once = process.argv.includes("--once")
 try {
   do {
     try {
-      const report = await runChecks(db, await connection(db), { automatic: true })
+      const report = await runScheduled(db)
       console.log(new Date().toISOString(), report)
     } catch {
       console.error("No se pudo revisar. Comprueba la base y la conexión con Google.")

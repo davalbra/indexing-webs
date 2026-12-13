@@ -3,13 +3,13 @@ import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { test, type TestContext } from "node:test"
 import { Pool } from "pg"
-import { GoogleError } from "../server/google.ts"
+import { googleEngine, GoogleError } from "../server/google.ts"
 import { runChecks } from "../server/monitor.ts"
 
 const database = process.env.TEST_DATABASE_URL
 const integration = { skip: !database && "Requiere TEST_DATABASE_URL" }
 const pass = { verdict: "PASS", coverageState: "Indexada" }
-const google = { inspect: async () => pass }
+const google = googleEngine({ inspect: async () => pass })
 
 async function fixture(t: TestContext) {
   const schema = "monitor_" + randomUUID().replaceAll("-", "")
@@ -55,7 +55,12 @@ test("preserva el dato bueno ante un fallo y registra solo cambios definitivos",
       throw new Error("token privado")
     },
   }
-  assert.deepEqual(await runChecks(pool, failure, opts), { checked: 0, errors: 1, changes: 0, remaining: 0 })
+  assert.deepEqual(await runChecks(pool, googleEngine(failure), opts), {
+    checked: 0,
+    errors: 1,
+    changes: 0,
+    remaining: 0,
+  })
   const after = await read()
   assert.equal(after.status, "indexed")
   assert.deepEqual(after.detail, pass)
@@ -65,7 +70,7 @@ test("preserva el dato bueno ante un fallo y registra solo cambios definitivos",
   const changes = []
   for (const verdict of ["VERDICT_UNSPECIFIED", "FAIL", "NEUTRAL", "PASS"]) {
     const client = { inspect: async () => ({ verdict, coverageState: "" }) }
-    changes.push((await runChecks(pool, client, opts)).changes)
+    changes.push((await runChecks(pool, googleEngine(client), opts)).changes)
   }
   assert.deepEqual(changes, [0, 1, 0, 1])
   assert.equal((await read()).last_error, null)
@@ -81,6 +86,82 @@ test("preserva el dato bueno ante un fallo y registra solo cambios definitivos",
   ])
   assert.equal((await pool.query("SELECT sum(amount)::int AS used FROM usage_log")).rows[0].used, 6)
 })
+
+test(
+  "la revisión de pendientes cuenta el primer fallo y permite reintentarlo más tarde",
+  integration,
+  async (t) => {
+    const { pool, add } = await fixture(t)
+    const { siteId, urlId } = await add("a.test", 7)
+    await pool.query(
+      `UPDATE pages SET status = CASE id - $1
+      WHEN 0 THEN 'indexed' WHEN 1 THEN 'excluded' WHEN 2 THEN 'unknown' ELSE 'pending' END`,
+      [urlId],
+    )
+    const calls: string[] = []
+    const client = {
+      inspect: async (_property: string, url: string) => {
+        calls.push(url)
+        if (calls.length === 1) throw new GoogleError("temporary", "fallo")
+        return pass
+      },
+    }
+    const opts = { siteId, pendingOnly: true, maxChecks: 2 }
+    assert.deepEqual(await runChecks(pool, googleEngine(client), opts), {
+      checked: 1,
+      errors: 1,
+      changes: 0,
+      remaining: 2,
+    })
+    assert.deepEqual(calls, ["https://a.test/4", "https://a.test/5"])
+    assert.equal((await pool.query("SELECT sum(amount)::int AS used FROM usage_log")).rows[0].used, 2)
+    assert.deepEqual(await runChecks(pool, googleEngine(client), opts), {
+      checked: 2,
+      errors: 0,
+      changes: 0,
+      remaining: 1,
+    })
+    assert.deepEqual(await runChecks(pool, googleEngine(client), opts), {
+      checked: 1,
+      errors: 0,
+      changes: 0,
+      remaining: 0,
+    })
+    assert.deepEqual(calls.slice(2), ["https://a.test/6", "https://a.test/7", "https://a.test/4"])
+    assert.equal((await pool.query("SELECT * FROM pages WHERE last_error IS NOT NULL")).rowCount, 0)
+    assert.equal((await runChecks(pool, google, { siteId, urlId })).checked, 1)
+  },
+)
+
+test(
+  "el límite de intentos se aplica antes de reservar cuota y se comparte entre lotes",
+  integration,
+  async (t) => {
+    const { pool, add } = await fixture(t)
+    const { siteId } = await add("a.test", 25)
+    assert.deepEqual(await runChecks(pool, google, { siteId, maxChecks: 0 }), {
+      checked: 0,
+      errors: 0,
+      changes: 0,
+      remaining: 25,
+    })
+    assert.equal((await pool.query("SELECT * FROM usage_log")).rowCount, 0)
+    assert.deepEqual(await runChecks(pool, google, { siteId, maxChecks: 23 }), {
+      checked: 23,
+      errors: 0,
+      changes: 0,
+      remaining: 2,
+    })
+    assert.equal((await pool.query("SELECT sum(amount)::int AS used FROM usage_log")).rows[0].used, 23)
+    assert.equal((await pool.query("SELECT * FROM pages WHERE attempted_at IS NULL")).rowCount, 2)
+    assert.deepEqual(await runChecks(pool, google, { siteId, pendingOnly: true, maxChecks: 1 }), {
+      checked: 1,
+      errors: 0,
+      changes: 0,
+      remaining: 1,
+    })
+  },
+)
 
 test(
   "el cron alterna propiedades y respeta el inicio del día en Guayaquil incluso tras fallos",
@@ -107,14 +188,19 @@ test(
       },
     }
     const opts = { automatic: true }
-    assert.deepEqual(await runChecks(pool, client, opts), {
+    assert.deepEqual(await runChecks(pool, googleEngine(client), opts), {
       checked: 44,
       errors: 1,
       changes: 0,
       remaining: 0,
     })
     assert.deepEqual(calls.slice(0, 3), ["sc-domain:b.test", "sc-domain:a.test", "sc-domain:b.test"])
-    assert.deepEqual(await runChecks(pool, client, opts), { checked: 0, errors: 0, changes: 0, remaining: 0 })
+    assert.deepEqual(await runChecks(pool, googleEngine(client), opts), {
+      checked: 0,
+      errors: 0,
+      changes: 0,
+      remaining: 0,
+    })
     assert.equal(calls.length, 45)
     assert.deepEqual((await pool.query("SELECT indexed,pending FROM daily ORDER BY site_id")).rows, [
       { indexed: 43, pending: 1 },
@@ -139,7 +225,7 @@ test(
         return pass
       },
     }
-    assert.equal((await runChecks(pool, client, opts)).checked, 1)
+    assert.equal((await runChecks(pool, googleEngine(client), opts)).checked, 1)
     assert.equal(concurrent?.checked, 0)
     assert.equal(concurrent?.remaining, 1)
     assert.deepEqual((await pool.query("SELECT lock_until,lock_id FROM sites")).rows, [
@@ -207,7 +293,7 @@ test("los errores de propiedad frenan el lote sin guardar datos del proveedor", 
         throw new GoogleError(code, "token privado")
       },
     }
-    const report = await runChecks(pool, client, { siteId })
+    const report = await runChecks(pool, googleEngine(client), { siteId })
     assert.equal(report.checked, 0)
     assert.equal(report.errors, 1)
     assert.equal(report.remaining, 9)
@@ -236,3 +322,47 @@ test("el cron espera a que venza el minuto solo si dispone de tiempo", integrati
   const complete = await runChecks(pool, google, { automatic: true, budgetMs: 5000 })
   assert.deepEqual(complete, { checked: 2, errors: 0, changes: 0, remaining: 0 })
 })
+
+test("la cola usa el estado y los límites que define el motor", integration, async (t) => {
+  const { pool, add } = await fixture(t)
+  const { siteId } = await add("a.test", 5)
+  const engine = {
+    provider: "google" as const,
+    limits: { perMinute: 2, perDay: 3 },
+    inspect: async () => ({
+      status: "indexed" as const,
+      detail: { verdict: "OK", coverageState: "Presente" },
+    }),
+    failure: () => assert.fail("No se esperaba ningún error"),
+  }
+  const first = await runChecks(pool, engine, { siteId })
+  assert.equal(first.checked, 2)
+  assert.match(first.message!, /2 consultas por minuto/)
+  await pool.query("UPDATE usage_log SET attempted_at=now()-interval '2 minutes'")
+  const second = await runChecks(pool, engine, { siteId, pendingOnly: true })
+  assert.equal(second.checked, 1)
+  assert.match(second.message!, /3 consultas en 24 horas/)
+  assert.equal((await pool.query("SELECT id FROM pages WHERE status='indexed'")).rowCount, 3)
+})
+
+test(
+  "la autorización revocada detiene la conexión antes de consumir cuota de otra propiedad",
+  integration,
+  async (t) => {
+    const { pool, add } = await fixture(t)
+    await add("a.test", 3)
+    await add("b.test", 2)
+    const engine = googleEngine({
+      inspect: async () => {
+        throw new GoogleError("auth", "privado")
+      },
+    })
+    const report = await runChecks(pool, engine, { automatic: true })
+    assert.equal(report.reconnect, true)
+    assert.equal(report.remaining, 4)
+    assert.equal(report.errors, 1)
+    assert.doesNotMatch(report.message!, /privado/)
+    assert.equal((await pool.query("SELECT * FROM usage_log")).rowCount, 1)
+    assert.equal((await pool.query("SELECT id FROM sites WHERE lock_id IS NOT NULL")).rowCount, 0)
+  },
+)

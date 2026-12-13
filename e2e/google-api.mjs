@@ -47,11 +47,62 @@ function bingResponse(url) {
 
 https.get = mockBingGet(bingResponse)
 
+function yandexResponse(url, request) {
+  if (
+    request.method !== "GET" ||
+    request.headers.get("authorization") !== "OAuth test-yandex-server-token" ||
+    url.href.includes("test-yandex-server-token")
+  ) {
+    return denied()
+  }
+  const hosts = "/v4/user/42/hosts"
+  const host = hosts + "/https:example.org:443"
+  const date = new Date().toISOString()
+  switch (decodeURIComponent(url.pathname).replace(/\/$/, "")) {
+    case "/v4/user":
+      return Response.json({ user_id: 42 })
+    case hosts:
+      return Response.json({
+        hosts: [
+          {
+            host_id: "https:blog.example.org:443",
+            ascii_host_url: "https://blog.example.org/",
+            verified: false,
+          },
+          { host_id: "https:example.org:443", ascii_host_url: "https://example.org/", verified: true },
+        ],
+      })
+    case host + "/summary":
+      return Response.json({
+        sqi: 10,
+        excluded_pages_count: 4,
+        searchable_pages_count: 23,
+        site_problems: {},
+      })
+    case host + "/important-urls":
+      return Response.json({
+        urls: [
+          {
+            url: "https://example.org/otra",
+            update_date: date,
+            change_indicators: [],
+            search_status: { searchable: false, excluded_url_status: "ROBOTS_URL_ERROR" },
+          },
+        ],
+      })
+    case host + "/search-urls/in-search/samples":
+      return Response.json({ count: 1, samples: [{ url: page, last_access: date, title: "Guía" }] })
+    default:
+      throw new Error("Consulta inesperada a Yandex en E2E: " + url.pathname)
+  }
+}
+
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input)
   if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return original(input, init)
 
   const request = new Request(input, init)
+  if (url.origin === "https://api.webmaster.yandex.net") return yandexResponse(url, request)
   if (url.href === "https://oauth2.googleapis.com/token") {
     const body = new URLSearchParams(await request.text())
     const access = { access_token: "test-access", expires_in: 3600 }

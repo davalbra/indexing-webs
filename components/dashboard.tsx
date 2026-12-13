@@ -2,10 +2,15 @@
 
 import { useEffect, useState } from "react"
 import Image from "next/image"
+import dynamic from "next/dynamic"
 import { useTheme } from "next-themes"
 import {
   ArrowRight,
   ArrowRightLeft,
+  Bell,
+  ChartNoAxesCombined,
+  Radar,
+  Sparkles,
   Check,
   ChevronDown,
   ChevronRight,
@@ -54,17 +59,49 @@ import { IndexNowOverview, IndexNowSettings } from "./indexnow"
 import { EngineSettings } from "./engine-settings"
 import { YandexOverview } from "./yandex"
 import { Overview } from "./overview"
+import { Priorities } from "./priorities"
+import { SitemapSyncSettings } from "./sitemap-sync"
 import { State, Urls } from "./urls"
 import { Importer, type ImportProps } from "./importer"
 import { AddUrls, Confirm, Connect, Details, Properties, PropertyList } from "./dialogs"
+
+const loading = () => (
+  <div role="status" className="flex items-center gap-2 py-6 text-muted-foreground">
+    <Spinner /> Cargando informe…
+  </div>
+)
+const Performance = dynamic(() => import("./performance").then((m) => m.Performance), { loading })
+const AIVisibility = dynamic(() => import("./ai").then((m) => m.AIVisibility), { loading })
+const Crawlers = dynamic(() => import("./crawlers").then((m) => m.Crawlers), { loading })
+const Alerts = dynamic(() => import("./alerts").then((m) => m.Alerts), { loading })
 
 const tabs = [
   ["overview", "Resumen", LayoutDashboard],
   ["pages", "URLs", FileText],
   ["changes", "Cambios", ArrowRightLeft],
-  ["settings", "Configuración", Settings2],
+  ["performance", "Rendimiento", ChartNoAxesCombined],
+  ["ai", "Visibilidad IA", Sparkles],
+  ["crawlers", "Rastreo", Radar],
 ] as const
-type Tab = (typeof tabs)[number][0]
+type Tab = (typeof tabs)[number][0] | "alerts" | "settings"
+
+const tabTitle: Record<Tab, string> = {
+  overview: "Resumen de indexación",
+  pages: "Seguimiento de URLs",
+  changes: "Historial de cambios",
+  alerts: "Alertas de indexación",
+  performance: "Rendimiento en búsquedas",
+  ai: "Visibilidad en IA",
+  crawlers: "Rastreo de páginas",
+  settings: "Configuración",
+}
+const tabSubtitle: Partial<Record<Tab, string>> = {
+  settings: "Cuenta y motores de búsqueda",
+  alerts: "Google Search Console y Yandex Webmaster",
+  crawlers: "Informes de buscadores y accesos al sitio",
+  performance: "Google Search Console · Últimos 28 días completos",
+  ai: "Google Search Console · Últimos 28 días completos",
+}
 type Modal = "connect" | "property" | "add" | number | null
 
 function Changes({ data, open, browse }: { data: Summary; open: (id: number) => void; browse: () => void }) {
@@ -132,6 +169,7 @@ export function Dashboard({
   const hasUrls = total(data.counts) > 0
   const comparing = !!(data.bing.site || data.yandex.site)
   const showImport = !!site && !hasUrls && tab !== "settings"
+  const reviewing = hasUrls && (tab === "overview" || tab === "pages" || tab === "changes")
   const connect = () => setModal("connect")
 
   useEffect(() => {
@@ -341,7 +379,7 @@ export function Dashboard({
   return (
     <>
       <header className="border-b bg-card">
-        <div className="mx-auto flex max-w-[1344px] flex-wrap items-center gap-x-2 px-4 sm:gap-x-3 sm:px-7 lg:gap-x-4 lg:px-10 xl:gap-x-6">
+        <div className="mx-auto flex max-w-[1344px] flex-wrap items-center gap-x-1 px-4 sm:gap-x-3 sm:px-7 lg:gap-x-4 lg:px-10">
           <button
             onClick={() => show("overview")}
             className="flex h-[70px] items-center gap-1.5 text-[24px] font-bold tracking-[-.055em] max-lg:h-15 max-sm:text-xl"
@@ -357,7 +395,7 @@ export function Dashboard({
                 <Button
                   variant="ghost"
                   disabled={busy}
-                  className="min-w-0 max-sm:max-w-[calc(100%-11rem)]"
+                  className="min-w-0 max-sm:flex-1 max-sm:gap-1 max-sm:px-1"
                   aria-label={"Elegir propiedad, actual " + siteName(site.property)}
                 >
                   <Globe2 className="text-muted-foreground max-sm:hidden" />
@@ -392,19 +430,18 @@ export function Dashboard({
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-          <nav
-            aria-label="Navegación principal"
-            className="flex self-stretch gap-5 max-lg:order-last max-lg:h-12 max-lg:w-full max-lg:justify-between max-sm:gap-2 xl:ml-5 xl:gap-8"
-          >
-            {tabs
-              .filter(([key]) => hasUrls || key === "overview" || key === "settings")
-              .map(([key, label, Icon]) => (
+          {hasUrls && (
+            <nav
+              aria-label="Navegación principal"
+              className="grid grid-cols-3 self-stretch max-xl:order-last max-xl:w-full max-xl:[&>button]:h-11 sm:flex sm:justify-between sm:gap-2 xl:ml-2 xl:gap-5 2xl:gap-7"
+            >
+              {tabs.map(([key, label, Icon]) => (
                 <button
                   key={key}
                   aria-current={tab === key ? "page" : undefined}
                   onClick={() => show(key)}
                   className={
-                    "relative flex items-center gap-1.5 font-medium transition-colors hover:text-primary max-sm:text-xs " +
+                    "relative flex items-center justify-center gap-1.5 rounded-sm font-medium transition-colors hover:text-primary max-sm:text-xs " +
                     (tab === key
                       ? "text-primary after:absolute after:inset-x-0 after:bottom-0 after:h-[3px] after:rounded-full after:bg-primary"
                       : "text-muted-foreground")
@@ -419,8 +456,39 @@ export function Dashboard({
                   )}
                 </button>
               ))}
-          </nav>
-          <div className="ml-auto flex items-center gap-1">
+            </nav>
+          )}
+          <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
+            {hasUrls && (
+              <Button
+                variant={tab === "alerts" ? "secondary" : "ghost"}
+                size="icon"
+                aria-current={tab === "alerts" ? "page" : undefined}
+                aria-label={
+                  data.unreadAlerts ? "Alertas, " + num(data.unreadAlerts) + " sin leer" : "Alertas"
+                }
+                title="Alertas"
+                className="relative"
+                onClick={() => show("alerts")}
+              >
+                <Bell />
+                {data.unreadAlerts > 0 && (
+                  <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold text-white">
+                    {data.unreadAlerts > 99 ? "99+" : data.unreadAlerts}
+                  </span>
+                )}
+              </Button>
+            )}
+            <Button
+              variant={tab === "settings" ? "secondary" : "ghost"}
+              size="icon"
+              title="Configuración"
+              aria-label="Configuración"
+              aria-current={tab === "settings" ? "page" : undefined}
+              onClick={() => show(tab === "settings" && !hasUrls ? "overview" : "settings")}
+            >
+              <Settings2 />
+            </Button>
             <Button
               variant="ghost"
               size="icon"
@@ -448,18 +516,14 @@ export function Dashboard({
             <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="text-2xl font-semibold tracking-tight sm:text-[28px]">
                 {tab === "settings"
-                  ? "Configuración"
+                  ? tabTitle.settings
                   : !site
                     ? "Elige una propiedad"
                     : showImport
                       ? "Añade tus primeras URLs"
-                      : {
-                          overview: "Resumen de indexación",
-                          pages: "Seguimiento de URLs",
-                          changes: "Historial de cambios",
-                        }[tab]}
+                      : tabTitle[tab]}
               </h1>
-              {site && hasUrls && tab !== "settings" && (
+              {site && reviewing && (
                 <Badge variant={site.enabled ? "success-light" : "secondary"} radius="full">
                   <span className="size-1.5 rounded-full bg-current" />
                   {site.enabled ? "Revisión diaria" : "En pausa"}
@@ -468,10 +532,10 @@ export function Dashboard({
             </div>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground">
               <span className="inline-flex items-center gap-2">
-                {tab !== "settings" && <GoogleMark />}
-                {tab === "settings" ? "Cuenta y motores de búsqueda" : "Google Search Console"}
+                {(reviewing || tab === "ai" || tab === "performance" || showImport) && <GoogleMark />}
+                {tabSubtitle[tab] ?? "Google Search Console"}
               </span>
-              {hasUrls && tab !== "settings" && (
+              {reviewing && (
                 <>
                   <span className="size-1 rounded-full bg-muted-foreground/60 max-sm:hidden" />
                   <span role="status" className="max-sm:w-full">
@@ -485,7 +549,7 @@ export function Dashboard({
               )}
             </div>
           </div>
-          {tab !== "settings" && hasUrls && (
+          {reviewing && (
             <div className="flex flex-wrap items-center gap-2.5 max-sm:w-full">
               <Button
                 size="lg"
@@ -512,6 +576,22 @@ export function Dashboard({
             </div>
           )}
         </div>
+        {tab === "overview" && data.unreadAlerts > 0 && (
+          <Alert variant="warning">
+            <Bell />
+            <AlertTitle>
+              {data.unreadAlerts === 1
+                ? "Tienes una alerta de indexación sin leer"
+                : "Tienes " + num(data.unreadAlerts) + " alertas de indexación sin leer"}
+            </AlertTitle>
+            <AlertDescription>
+              Comprueba qué páginas salieron del índice y cuáles ya volvieron.
+              <Button variant="outline" size="sm" onClick={() => show("alerts")}>
+                Ver alertas
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
         {(problem || site?.lastError) && (
           <Alert variant="warning">
             <TriangleAlert />
@@ -590,6 +670,15 @@ export function Dashboard({
                 )}
               </CardContent>
             </Card>
+            {site && (
+              <SitemapSyncSettings
+                key={site.id}
+                site={site}
+                busy={busy}
+                perform={perform}
+                refresh={refresh}
+              />
+            )}
             {(["bing", "yandex"] as const).map((engine) => (
               <EngineSettings
                 key={engine + site?.id}
@@ -648,6 +737,14 @@ export function Dashboard({
               <Importer key={site.id} first site={site} submit={submit} connect={connect} />
             </CardContent>
           </Card>
+        ) : tab === "performance" ? (
+          <Performance site={site} busy={busy} />
+        ) : tab === "ai" ? (
+          <AIVisibility key={site.id} site={site} busy={busy} />
+        ) : tab === "crawlers" ? (
+          <Crawlers key={site.id} site={site} busy={busy} open={setModal} />
+        ) : tab === "alerts" ? (
+          <Alerts key={site.id} site={site} busy={busy} perform={perform} refresh={refresh} open={setModal} />
         ) : tab === "changes" ? (
           <Changes data={data} open={setModal} browse={() => show("pages")} />
         ) : (
@@ -655,6 +752,7 @@ export function Dashboard({
             {tab === "overview" && (
               <>
                 <Overview summary={data} today={today} onFilter={(s, reason) => show("pages", s, reason)} />
+                <Priorities key={site.id} items={data.priorities} open={setModal} />
                 <BingOverview
                   summary={data}
                   busy={busy}
@@ -710,6 +808,13 @@ export function Dashboard({
             busy={busy}
             check={() => inspect(modal)}
             checkBing={() => inspectBing(modal)}
+            prioritize={(enabled) =>
+              void perform(async () => {
+                await post("priority", { siteId: site.id, pageId: modal, enabled })
+                await refresh()
+                toast.success(enabled ? "Añadida a tus prioridades" : "Prioridad eliminada")
+              })
+            }
             remove={() =>
               void perform(async () => {
                 await post("remove", { siteId: site.id, pageId: modal })

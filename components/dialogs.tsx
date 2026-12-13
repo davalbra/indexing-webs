@@ -1,6 +1,7 @@
 "use client"
 import { useEffect, useState, type ReactNode } from "react"
-import { ChevronRight, ExternalLink, Globe2, RotateCw, Trash2, TriangleAlert } from "lucide-react"
+import { ChevronRight, ExternalLink, Globe2, RotateCw, Star, Trash2, TriangleAlert } from "lucide-react"
+import { safeInspectionLink } from "@/shared/priorities"
 import { Badge } from "@/components/reui/badge"
 import { Alert, AlertDescription } from "@/components/reui/alert"
 import { Button } from "@/components/ui/button"
@@ -359,6 +360,7 @@ export function Details({
   id,
   check,
   checkBing,
+  prioritize,
   remove,
   busy,
 }: {
@@ -366,6 +368,7 @@ export function Details({
   id: number
   check: () => void
   checkBing: () => void
+  prioritize: (enabled: boolean) => void
   remove: () => void
   busy: boolean
 }) {
@@ -387,6 +390,8 @@ export function Details({
     }
   }, [summary, id, attempt])
   const d = info?.detail
+  const priority = summary.priorities.some((item) => item.pageId === id)
+  const link = safeInspectionLink(d?.inspectionResultLink)
   const comparing = !!(summary.bing.site || summary.yandex.site)
   const fields = info && (
     <>
@@ -408,16 +413,6 @@ export function Details({
           </div>
         ))}
       </dl>
-      {d?.inspectionResultLink && (
-        <a
-          className="flex items-center gap-1 text-primary"
-          target="_blank"
-          rel="noreferrer"
-          href={d.inspectionResultLink}
-        >
-          Abrir en Search Console <ExternalLink className="size-4" />
-        </a>
-      )}
     </>
   )
   return (
@@ -446,6 +441,32 @@ export function Details({
             {info.page.coverage}
           </div>
           {info.page.error && <Problem message={info.page.error} />}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              aria-pressed={priority}
+              onClick={() => prioritize(!priority)}
+            >
+              <Star className={priority ? "fill-current" : ""} />
+              {priority ? "Quitar prioridad" : "Priorizar en Google"}
+            </Button>
+            {link && (
+              <a
+                className="flex items-center gap-1 text-primary hover:underline"
+                target="_blank"
+                rel="noreferrer"
+                href={link}
+              >
+                Abrir en Search Console <ExternalLink className="size-4" />
+              </a>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            La prioridad guarda esta URL en el resumen. Las solicitudes de indexación se hacen en Search
+            Console.
+          </p>
           {summary.bing.site && (
             <BingDetails info={info} busy={busy || !summary.bing.configured} check={checkBing} />
           )}

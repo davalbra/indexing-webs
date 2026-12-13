@@ -3,6 +3,7 @@ import { attachDatabasePool } from "@vercel/functions"
 import { GoogleConsole, googleEngine, GoogleError } from "./google.ts"
 import { InputError, seal, settings, unseal } from "./security.ts"
 import { bingSummary } from "./bing-store.ts"
+import { unreadAlerts } from "./alerts.ts"
 import { braveAccess, braveConfigured } from "./brave.ts"
 import { syncEnginePages } from "./engine-store.ts"
 import { indexNowSummary } from "./indexnow-monitor.ts"
@@ -76,7 +77,7 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
   const { rows: sites } = await db.query<Site>(`SELECT ${siteFields} FROM sites ORDER BY id`)
   const site = sites.find((s) => s.id === id) ?? sites[0] ?? null
   const brave = braveAccess()
-  const base = { sites, site, brave, braveConfigured: braveConfigured(brave) }
+  const base = { sites, site, brave, braveConfigured: braveConfigured(brave), unreadAlerts: 0 }
   if (!site)
     return {
       ...base,
@@ -92,7 +93,7 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
       used: 0,
     }
   const args = [site.id]
-  const [counts, history, changes, last, bing, yandex, indexNow] = await Promise.all([
+  const [counts, history, changes, last, bing, yandex, indexNow, unread] = await Promise.all([
     db.query<{ status: keyof Counts; count: number; errors: number; coverage: string | null }>(
       `SELECT status, count(*)::int AS count, count(last_error)::int AS errors,
         CASE WHEN status='excluded' THEN ${reason} END AS coverage
@@ -118,6 +119,7 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
     bingSummary(db, site.id),
     yandexSummary(db, site.id),
     indexNowSummary(db, site),
+    unreadAlerts(db, site.id),
   ])
   const current: Counts = { indexed: 0, excluded: 0, unknown: 0, pending: 0 }
   const exclusions: Summary["exclusions"] = []
@@ -129,6 +131,7 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
   }
   return {
     ...base,
+    unreadAlerts: unread,
     bing,
     yandex,
     indexNow,

@@ -124,6 +124,7 @@ export type Summary = {
   errors: number
   series: (Counts & { day: string })[]
   changes: Change[]
+  unreadAlerts: number
   lastCheck: string | null
   used: number
 }

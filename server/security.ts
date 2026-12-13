@@ -66,3 +66,9 @@ export function validCron(header: string | null) {
   const expected = Buffer.from("Bearer " + secret)
   return expected.length === Buffer.byteLength(header) && timingSafeEqual(expected, Buffer.from(header))
 }
+
+export function integer(value: unknown, min = 1, max = 2147483647) {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max)
+    throw new InputError("Número no válido.")
+  return value
+}

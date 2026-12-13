@@ -1,6 +1,6 @@
 # Indexa · indexing-webs
 
-Monitor privado de indexación en Google Search Console y Yandex Webmaster, con rastreo y rendimiento en Microsoft Bing. Usa Next.js, TypeScript, Tailwind CSS, ReUI y PostgreSQL en Neon. Funciona en local y en Vercel. Arranca sin sitios ni URLs y permite el acceso a una sola cuenta de Google.
+Monitor privado de indexación en Google Search Console y Yandex Webmaster, con rastreo y rendimiento en Microsoft Bing. Incluye avisos de cambios con IndexNow y consultas manuales de posición en Brave Search. Usa Next.js, TypeScript, Tailwind CSS, ReUI y PostgreSQL en Neon. Funciona en local y en Vercel. Arranca sin sitios ni URLs y permite el acceso a una sola cuenta de Google.
 
 ## Puesta en marcha
 
@@ -19,6 +19,9 @@ Monitor privado de indexación en Google Search Console y Yandex Webmaster, con 
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Datos del cliente OAuth web. |
 | `BING_WEBMASTER_API_KEY` | Clave opcional de Bing Webmaster Tools. Solo la leen el servidor y el monitor. |
 | `YANDEX_WEBMASTER_TOKEN` | Token OAuth opcional de Yandex Webmaster. Guarda solo el valor del token, sin el prefijo `OAuth`. |
+| `BRAVE_SEARCH_API_KEY` | Clave privada opcional del plan Search de Brave. |
+| `INDEXNOW_HOST` | Dominio HTTPS exacto del sitemap, por ejemplo `www.example.org`, sin protocolo ni ruta. |
+| `INDEXNOW_KEY` | Clave de verificación pública de IndexNow. Debe coincidir con el nombre y contenido del archivo publicado. |
 | `APP_SECRET` | Secreto aleatorio para cifrar el token de Google y las cookies. Al cambiarlo debes volver a autorizar Google. |
 | `CRON_SECRET` | Secreto independiente para autenticar la revisión diaria de Vercel. |
 | `DATABASE_URL` | Conexión agrupada de Neon para la aplicación, con TLS. |
@@ -64,6 +67,24 @@ La importación es puntual. **Revisar al añadir** intenta inspeccionar hasta 50
 - La [muestra de páginas en la búsqueda](https://yandex.com/dev/webmaster/doc/en/reference/hosts-indexing-insearch-samples) permite confirmar más inclusiones. En cada revisión, Indexa lee hasta 10 lotes de 100 ejemplos y termina antes si encuentra todas las URLs. Si faltan datos, la URL queda **Sin veredicto**. Una interrupción o una muestra truncada conserva los resultados anteriores de las URLs afectadas y muestra un aviso.
 - Los [totales de la propiedad](https://yandex.com/dev/webmaster/doc/en/reference/host-id-summary) abarcan todo el sitio. El recuento del monitor corresponde solo a las URLs vinculadas. Las revisiones programadas intentan actualizar el informe de cada sitio activo una vez por día de Ecuador continental.
 
+### Descubrimiento del sitemap en Yandex
+
+Publica el sitemap y decláralo en `robots.txt` mediante una línea como `Sitemap: https://www.example.org/sitemap.xml`. [Yandex admite esta directiva](https://yandex.com/support/webmaster/en/robot-workings/sitemap) incluso cuando la sección de archivos Sitemap de Webmaster solo permite leer datos. La publicación y la lectura por el robot son pasos distintos.
+
+## Avisar de cambios con IndexNow
+
+1. Elige un único dominio con su sitemap público en `/sitemap.xml`. Crea una [clave de IndexNow](https://www.indexnow.org/documentation) de 8 a 128 caracteres alfanuméricos o guiones. Por ejemplo, genera una clave independiente con `openssl rand -hex 16`. Publícala como único contenido en UTF-8 de `https://www.example.org/CLAVE.txt`, sustituyendo `CLAVE` por ese valor. El archivo es público. Nunca reutilices un token de otro servicio.
+2. Define `INDEXNOW_HOST` y `INDEXNOW_KEY` en el entorno privado del servidor y del monitor. Reinicia los procesos. En **Configuración → IndexNow** activa el dominio solo en la propiedad correspondiente. La primera lectura comprueba la clave, el sitemap y el HTML de cada página. Guarda las URLs y sus huellas SHA-256 en Postgres sin enviar avisos.
+3. La [revisión diaria](server/scheduled.ts) y el botón **Comprobar y avisar** comparan el HTML de las páginas del sitemap con la última lectura. Solo se incluyen URLs HTTPS de ese dominio, sin parámetros ni fragmentos. Se notifican altas, cambios en el HTML y bajas que hayan salido del sitemap y devuelvan 404 o 410. Una URL que desaparece del sitemap pero sigue disponible queda sin confirmar. Usa esta función para páginas con HTML estable. Datos dinámicos como marcas de tiempo pueden producir avisos innecesarios.
+4. Indexa agrupa los cambios en un envío a [IndexNow](https://www.indexnow.org/faq) para sus motores participantes, incluidos Bing y Yandex. HTTP 200 indica aceptación y 202 indica que falta validar la clave. Ninguno confirma indexación. Ante un fallo de envío se conserva la referencia para reintentar en la siguiente revisión. El panel muestra el último envío y cuántas comprobaciones quedaron sin confirmar.
+5. **Pausar IndexNow** desvincula el dominio. La reactivación crea una referencia nueva. La pausa general del sitio solo detiene la revisión automática. La clave pública debe seguir disponible mientras el dominio esté activo. Para rotarla, publica primero el nuevo archivo, actualiza el entorno y comprueba que la revisión funcione antes de retirar el anterior.
+
+## Consultar posiciones en Brave Search
+
+1. En [Brave Search API](https://api-dashboard.search.brave.com/), activa **Search** y crea una clave en **API Keys**. Si eliges la opción gratuita de prepago, comprueba el crédito disponible y deja desactivada la recarga automática para evitar compras automáticas. [Brave explica los requisitos, límites y condiciones de conservación](https://api-dashboard.search.brave.com/documentation/resources/help-feedback).
+2. Guarda el valor solo en `BRAVE_SEARCH_API_KEY` en `.env.local` o en el entorno del servidor. Reinicia Indexa. Sin clave, **Buscar en Brave** abre una búsqueda pública por dominio.
+3. Cada envío del formulario en **Resumen → Brave Search** hace una [consulta web](https://api-dashboard.search.brave.com/api-reference/web/search/get) en español, sin restringir el país. El servidor compara hasta 20 resultados con las URLs de la propiedad y muestra las coincidencias y sus posiciones. La ausencia en la muestra no confirma una exclusión. Las consultas son manuales. Ni el monitor ni la carga del panel consumen crédito de Brave. Indexa no guarda las consultas ni los resultados.
+
 ## Seguimiento y límites
 
 - La [API de inspección](https://developers.google.com/webmaster-tools/v1/urlInspection.index/inspect) consulta el índice conocido de Google. El permiso de Search Console es de solo lectura. También se solicitan identidad y correo para verificar el acceso. La aplicación no solicita indexación ni prueba una página en vivo.
@@ -83,4 +104,4 @@ Las tablas `engine_*` separan los vínculos, los resultados, el historial y los 
 
 - `pnpm check` ejecuta TypeScript y ESLint. `pnpm build` compila para producción. `pnpm start` sirve esa compilación en la interfaz local.
 - `pnpm test` valida OAuth, el procesamiento de sitemaps, permisos y cifrado. Con `TEST_DATABASE_URL` apuntando a un Postgres de pruebas, también valida la cola, el historial, los límites y las importaciones en esquemas temporales aislados. Usa una base exclusiva de pruebas.
-- `pnpm test:e2e` requiere una compilación previa y Chrome o Chromium de Playwright. Permite indicar el ejecutable con `CHROME_PATH`. Prueba el panel sin configurar en el puerto 3410. Con `TEST_DATABASE_URL` también inicia una instancia en el 3411 con OAuth, Search Console, Bing y Yandex Webmaster simulados y un esquema temporal por prueba. Verifica la selección, importación, inspección, recuperación tras un fallo y desconexión sin usar la cuenta real. También valida la comparación en móvil, el orden por posición y el cron de los tres motores.
+- `pnpm test:e2e` requiere una compilación previa y Chrome o Chromium de Playwright. Permite indicar el ejecutable con `CHROME_PATH`. Prueba el panel sin configurar en el puerto 3410. Con `TEST_DATABASE_URL` también inicia una instancia en el 3411 con OAuth, Search Console, Bing, Yandex Webmaster, Brave Search e IndexNow simulados y un esquema temporal por prueba. Verifica la selección, importación, inspección, recuperación tras un fallo y desconexión sin usar la cuenta real. También valida la comparación en móvil, el orden por posición y el cron, la validación de cambios de IndexNow y el consumo explícito de consultas de Brave.

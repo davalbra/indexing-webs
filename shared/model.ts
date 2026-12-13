@@ -49,6 +49,7 @@ export type BingPage = {
 export type YandexSite = Counts & {
   property: string
   eligible: number
+  awaitingData: boolean
   lastCheck: string | null
   lastError: string | null
   statsError: string | null
@@ -136,6 +137,7 @@ export type Report = {
   errors: number
   changes: number
   remaining: number
+  awaitingData?: boolean
   message?: string
   reconnect?: boolean
   throttled?: boolean

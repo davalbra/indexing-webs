@@ -40,6 +40,7 @@ export async function yandexSummary(db: Pool, siteId?: number): Promise<Summary[
   if (!siteId) return { configured, site: null }
   const { rows } = await db.query(
     `SELECT e.property, e.last_error AS "lastError", e.stats_error AS "statsError",
+      coalesce(e.index_stats @> '{"awaitingData":true}'::jsonb, false) AS "awaitingData",
       e.index_stats->'totals' AS totals, e.index_stats->>'updatedAt' AS "totalsAt",
       count(p.id)::int AS eligible, max(p.checked_at) AS "lastCheck",
       count(*) FILTER (WHERE p.status='pending')::int AS pending,

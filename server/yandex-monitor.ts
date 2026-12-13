@@ -50,7 +50,7 @@ async function saveReport(db: Pool, site: Target, key: string, pages: Page[], re
     // escritura pendiente, incluso si el usuario vuelve a vincular el mismo sitio.
     const { rowCount } = await client.query(
       `UPDATE engine_sites SET last_error=NULL, stats_error=$3, lock_id=NULL, lock_until=NULL,
-         index_stats=CASE WHEN $4::jsonb IS NULL THEN index_stats
+         index_stats=CASE WHEN $4::jsonb IS NULL THEN index_stats - 'awaitingData'
            ELSE jsonb_build_object('totals',$4::jsonb,'updatedAt',now()) END
        WHERE id=$1 AND linked AND lock_id=$2`,
       [site.id, key, report.warning, report.totals],
@@ -104,9 +104,13 @@ export async function runYandexChecks(db: Pool, options: Options): Promise<Repor
         )
       } catch (error) {
         failure = error instanceof YandexError ? error : new YandexError("temporary")
+        summary.remaining += pages.length
+        if (failure.kind === "notReady") {
+          summary.awaitingData = true
+          continue
+        }
         summary.message ??= failure.message
         summary.errors++
-        summary.remaining += pages.length
         if (failure.kind === "auth") summary.reconnect = true
         if (failure.kind === "quota") summary.throttled = true
         if (summary.reconnect || summary.throttled) break
@@ -124,9 +128,21 @@ export async function runYandexChecks(db: Pool, options: Options): Promise<Repor
       if (report.warning) summary.message ??= report.warning
     } finally {
       if (!saved) {
+        // Un sitio verificado puede tardar en tener informes. Conserva los datos
+        // previos y libera la reserva sin escribir inspecciones ni errores falsos.
+        const waiting = failure?.kind === "notReady"
         await db.query(
-          "UPDATE engine_sites SET lock_id=NULL, lock_until=NULL, last_error=$3 WHERE id=$1 AND lock_id=$2",
-          [site.id, key, failure?.message || "No se pudo guardar el informe de Yandex."],
+          `UPDATE engine_sites SET lock_id=NULL, lock_until=NULL, last_error=$3,
+             stats_error=CASE WHEN $4 THEN NULL ELSE stats_error END,
+             index_stats=CASE WHEN $4 THEN coalesce(index_stats,'{}'::jsonb) || '{"awaitingData":true}'::jsonb
+               ELSE index_stats - 'awaitingData' END
+           WHERE id=$1 AND lock_id=$2`,
+          [
+            site.id,
+            key,
+            waiting ? null : failure?.message || "No se pudo guardar el informe de Yandex.",
+            waiting,
+          ],
         )
       }
     }

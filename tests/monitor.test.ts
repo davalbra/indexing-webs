@@ -327,6 +327,7 @@ test("la cola usa el estado y los límites que define el motor", integration, as
   const { pool, add } = await fixture(t)
   const { siteId } = await add("a.test", 5)
   const engine = {
+    provider: "google" as const,
     limits: { perMinute: 2, perDay: 3 },
     inspect: async () => ({
       status: "indexed" as const,

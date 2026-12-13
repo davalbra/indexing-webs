@@ -357,6 +357,7 @@ function status(verdict: string) {
 
 export function googleEngine(client: Pick<GoogleConsole, "inspect">): InspectionEngine {
   return {
+    provider: "google",
     limits: googleLimits,
     async inspect(property, url, signal) {
       const detail = await client.inspect(property, url, signal)

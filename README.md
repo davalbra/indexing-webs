@@ -1,6 +1,6 @@
 # Indexa · indexing-webs
 
-Monitor privado de indexación en Google Search Console y Yandex Webmaster, con rastreo y rendimiento en Microsoft Bing. Incluye avisos de cambios con IndexNow y consultas manuales de posición en Brave Search. Usa Next.js, TypeScript, Tailwind CSS, ReUI y PostgreSQL en Neon. Funciona en local y en Vercel. Arranca sin sitios ni URLs y permite el acceso a una sola cuenta de Google.
+Monitor privado de indexación en Google Search Console y Yandex Webmaster, con rastreo y rendimiento en Microsoft Bing. Incluye alertas de pérdidas, sincronización diaria del sitemap, rendimiento web y visibilidad en la IA de Google, notificaciones de cambios con IndexNow y búsquedas manuales en Brave Search. Usa Next.js, TypeScript, Tailwind CSS, ReUI y PostgreSQL en Neon. Funciona en local y en Vercel. Arranca sin sitios ni URLs y permite el acceso a una sola cuenta de Google.
 
 ## Puesta en marcha
 
@@ -23,6 +23,8 @@ Monitor privado de indexación en Google Search Console y Yandex Webmaster, con 
 | `BRAVE_SEARCH_EXPIRES_AT` | Fecha y hora de corte opcionales en UTC. Usa `AAAA-MM-DDTHH:mm:ssZ` o el mismo formato con tres dígitos de milisegundos. |
 | `INDEXNOW_HOST` | Dominio HTTPS exacto del sitemap, por ejemplo `www.example.org`, sin protocolo ni ruta. |
 | `INDEXNOW_KEY` | Clave de verificación pública de IndexNow. Debe coincidir con el nombre y contenido del archivo publicado. |
+| `CRAWLER_HOST` | Nombre exacto del servidor que envía los accesos. Ejemplo `www.example.org`. |
+| `CRAWLER_SECRET` | Secreto exclusivo de al menos 32 caracteres compartido con ese servidor para firmar cada acceso. |
 | `APP_SECRET` | Secreto aleatorio para cifrar el token de Google y las cookies. Al cambiarlo debes volver a autorizar Google. |
 | `CRON_SECRET` | Secreto independiente para autenticar la revisión diaria de Vercel. |
 | `DATABASE_URL` | Conexión agrupada de Neon para la aplicación, con TLS. |
@@ -36,7 +38,35 @@ Genera `APP_SECRET` y `CRON_SECRET` por separado con `openssl rand -hex 32`. Gua
 - **Google** consulta hasta 100 páginas con impresiones en [Search Analytics](https://developers.google.com/webmaster-tools/v1/searchanalytics/query), ordenadas por clics. Usa datos finales de los 28 días anteriores a hoy, según la hora del Pacífico. Las impresiones indican actividad pasada. Para conocer la indexación hay que inspeccionar la URL.
 - **Pegar URLs** admite una dirección completa por línea. **Archivo XML** acepta un `urlset` en una solicitud de hasta 4 MB. Para índices o archivos gzip, usa la dirección del sitemap. El límite por importación es de 20 archivos y 10 000 URLs. Se descartan duplicados y direcciones ajenas a la propiedad.
 
-La importación es puntual. **Revisar al añadir** intenta inspeccionar hasta 50 URLs pendientes en 90 segundos. Desactívalo para importar sin consumir cuota de inspección. Puedes continuar con **Revisar pendientes**, repetir una ronda con **Revisar ahora** o consultar una sola página desde su detalle.
+La importación desde **Añadir URLs** es puntual. **Revisar al añadir** intenta inspeccionar hasta 50 URLs pendientes en 90 segundos. Desactívalo para importar sin consumir cuota de inspección. Puedes continuar con **Revisar pendientes**, repetir una ronda con **Revisar ahora** o consultar una sola página desde su detalle.
+
+## Seguimiento diario del sitemap
+
+Después de actualizar una instalación, aplica el esquema con `pnpm db:migrate`. Conserva los datos anteriores. En **Configuración → Sincronización del sitemap**, introduce la dirección HTTPS de la propiedad y pulsa **Activar y sincronizar**. Comprueba las URLs encontradas, añadidas y rechazadas. Si falla una descarga, puedes corregir el problema y reintentar desde la misma tarjeta.
+
+La primera lectura incorpora todas las URLs válidas nuevas. Los siguientes ciclos recuerdan las direcciones ya vistas, incluso al cambiar de sitemap. Desaparecer del archivo no elimina el historial. Si quitas una página de Indexa, vuelve a importarla manualmente cuando quieras recuperarla. Desactivar la sincronización conserva las páginas. Pausar la propiedad detiene el trabajo automático.
+
+El monitor reserva hasta 25 segundos para descargar los sitemaps de las propiedades pendientes antes de iniciar las revisiones diarias. Google y los vínculos compatibles de Bing y Yandex comparten las altas. Cada motor mantiene su cuota. IndexNow sigue comparando el HTML del sitemap de su dominio. Brave solo se consulta al enviar su formulario.
+
+## Decidir qué páginas revisar
+
+- **Rendimiento** compara los últimos 28 días completos con los 28 anteriores. Usa la primera fecha incompleta que informa [Search Analytics](https://developers.google.com/webmaster-tools/v1/searchanalytics/query) en hora del Pacífico. Si falta, deja tres días de margen. Consulta los totales de la propiedad por separado. La API omite consultas anónimas y limita las filas. Usa **Páginas → Sin clics → Ver consultas** para investigar una oportunidad. La posición es un promedio de impresiones.
+- **Visibilidad IA** consulta el [informe de IA generativa de Google](https://developers.google.com/search/blog/2026/12/search-console-api-ai-platforms) mediante `scope: generativeAi` para búsqueda web. Muestra los totales, hasta 250 páginas por periodo y la actividad diaria del periodo reciente. Estas cifras están incluidas en el rendimiento general. Evita sumarlas dos veces. Las comparaciones se leen a petición del propietario desde Search Console.
+- **Priorizar en Google**, dentro del detalle de una URL, guarda hasta 25 páginas por propiedad en el resumen. Las que siguen pendientes aparecen primero. Abre la inspección enlazada para [pedir a Google otro rastreo](https://developers.google.com/search/docs/crawling-indexing/ask-google-to-recrawl?hl=es). La prioridad es local a Indexa. Google aplica su propia cuota y decide la inclusión en el índice.
+- **Alertas** reúne pérdidas confirmadas en Google y Yandex. Los errores y veredictos desconocidos se omiten en la comparación. Cada pérdida mantiene su lectura independiente y muestra la primera recuperación posterior. La campana y el resumen muestran avisos pendientes al cargar o actualizar el panel. No se envían correos ni mensajes. Al desvincular Yandex se ocultan sus alertas sin borrar el historial.
+- **Rastreo** resume las fechas de última visita que Google y Bing devolvieron en las inspecciones. También muestra los accesos comunicados por tu servidor. Un agente declarado por una petición puede estar suplantado. Los accesos no acreditan indexación ni citas de IA.
+
+## Accesos de rastreadores desde tu servidor
+
+Configura `CRAWLER_HOST` y `CRAWLER_SECRET` únicamente en Indexa y comparte el secreto con el servidor del sitio. Usa un secreto independiente generado con `openssl rand -hex 32`. Mantén los secretos fuera del HTML, el navegador y las vistas previas. Retira la clave para deshabilitar la recepción.
+
+Envía un `POST` HTTPS a `APP_URL/api/crawlers` con `Content-Type: application/json` y `X-Crawler-Signature` igual al HMAC SHA-256 hexadecimal del cuerpo UTF-8 exacto, con la clave como texto. El cuerpo debe tener solo los cuatro campos de este ejemplo. Calcula la hora Unix en segundos justo antes de enviarlo.
+
+```json
+{"host":"www.example.org","path":"/guia/","bot":"Applebot","timestamp":1800000000}
+```
+
+El receptor comprueba host, ruta canónica sin parámetros, [agente permitido](shared/crawlers.ts), firma, máximo de 4 KiB y desfase de hasta 120 segundos. Responde 204 también para duplicados y URLs ausentes del inventario. Solo conserva página, agente y minuto para URLs HTTPS monitorizadas, con sitio activo y Google conectado. El panel cuenta una vez por minuto, agente y URL durante 28 días. El monitor elimina los registros de más de 90 días. Evita enviar IP, cabeceras originales o datos del visitante.
 
 ## Conectar Microsoft Bing
 

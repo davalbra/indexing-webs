@@ -69,6 +69,10 @@ export type IndexNowReport = {
   baseline: boolean
   skipped: number
 }
+export type BraveAccess = {
+  state: "active" | "missing" | "expired" | "invalid"
+  expiresAt: string | null
+}
 export type IndexNowStatus = {
   configured: boolean
   compatible: boolean

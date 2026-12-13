@@ -1,5 +1,5 @@
 import type { Pool } from "pg"
-import type { Site } from "../shared/model.ts"
+import type { BraveAccess, Site } from "../shared/model.ts"
 import { InputError } from "./security.ts"
 import { normalize, trackedUrls } from "./urls.ts"
 
@@ -24,8 +24,24 @@ function apiKey() {
   return key && /^[!-~]+$/.test(key) ? key : null
 }
 
+// El corte es absoluto. El reinicio del proceso y la renovación del saldo en
+// Brave no deben prolongar el plazo de las consultas.
+export function braveAccess(): BraveAccess {
+  const value = process.env.BRAVE_SEARCH_EXPIRES_AT?.trim()
+  let expiresAt = null
+  if (value) {
+    const end = Date.parse(value)
+    if (!Number.isFinite(end)) return { state: "invalid", expiresAt: null }
+    expiresAt = new Date(end).toISOString()
+    if (value !== expiresAt && value !== expiresAt.replace(".000Z", "Z"))
+      return { state: "invalid", expiresAt: null }
+    if (Date.now() >= end) return { state: "expired", expiresAt }
+  }
+  return { state: apiKey() ? "active" : "missing", expiresAt }
+}
+
 export function braveConfigured() {
-  return Boolean(apiKey())
+  return braveAccess().state === "active"
 }
 
 async function search(q: string, key: string, signal?: AbortSignal): Promise<string[]> {
@@ -68,6 +84,9 @@ async function search(q: string, key: string, signal?: AbortSignal): Promise<str
 }
 
 export async function checkBrave(db: Pool, site: Site, query: unknown, signal?: AbortSignal) {
+  const { state } = braveAccess()
+  if (state === "expired") throw new InputError("El periodo de consultas de Brave Search terminó.")
+  if (state === "invalid") throw new InputError("La fecha de corte de Brave Search no es válida.")
   const key = apiKey()
   if (!key) throw new InputError("Configura la clave de Brave Search en el servidor.")
   if (

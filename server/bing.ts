@@ -10,7 +10,7 @@ type CrawlStats = { date: string; inIndex: number }
 type PageStats = { url: string; date: string; position: number | null; impressions: number; clicks: number }
 
 const messages = {
-  auth: "Revisa la clave de API de Bing Webmaster Tools en Configuración.",
+  auth: "Bing rechazó la clave. Revisa BING_WEBMASTER_API_KEY en el servidor.",
   permission: "Comprueba que tienes acceso al sitio verificado en Bing Webmaster Tools.",
   quota: "Bing ha limitado las consultas. Inténtalo más tarde.",
   temporary: "No se pudo consultar Bing. Inténtalo de nuevo más tarde.",
@@ -42,9 +42,17 @@ function validSite(value: unknown): value is string {
 }
 
 export function bingUrl(input: string, property: string) {
+  const site = URL.parse(property)
+  if (!site || !validSite(property)) return null
+  const prefix = site.pathname
   const url = normalize(input, property)
-  if (!url) return null
-  const prefix = new URL(property).pathname
+  if (!url) {
+    // Bing puede agrupar www bajo la propiedad raíz. Conservamos el protocolo,
+    // el puerto y la URL original que se enviará a GetUrlInfo.
+    if (prefix !== "/" || site.hostname.startsWith("www.")) return null
+    site.hostname = "www." + site.hostname
+    return normalize(input, site.href)
+  }
   const path = new URL(url).pathname
   return prefix.endsWith("/") || path === prefix || path.startsWith(prefix + "/") ? url : null
 }

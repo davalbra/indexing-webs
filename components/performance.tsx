@@ -12,69 +12,10 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
-import { date, errorText, num, post } from "@/lib/client"
+import { errorText, num, post } from "@/lib/client"
+import { change, display, metrics, names, MetricsSummary, type Metric } from "./search-metrics"
 import type { Site } from "@/shared/model"
-import {
-  analyticsLimit,
-  type Metrics,
-  type PerformanceReport,
-  type PerformanceRow,
-  type SearchPeriod,
-} from "@/shared/performance"
-
-type Metric = keyof Metrics
-const metrics = ["clicks", "impressions", "ctr", "position"] as const
-const names = { clicks: "Clics", impressions: "Impresiones", ctr: "CTR", position: "Posición media" }
-const decimal = new Intl.NumberFormat("es-EC", { maximumFractionDigits: 2 })
-const percent = new Intl.NumberFormat("es-EC", { style: "percent", maximumFractionDigits: 2 })
-const display = (metric: Metric, value: number | null) =>
-  value == null ? "—" : (metric === "ctr" ? percent : decimal).format(value)
-const period = ({ startDate, endDate }: SearchPeriod) =>
-  date(startDate + "T12:00:00Z", false) + " – " + date(endDate + "T12:00:00Z", false)
-
-function change(metric: Metric, value: number | null, prior: number | null) {
-  if (value === null || prior === null) return "—"
-  const difference = (value - prior) * (metric === "ctr" ? 100 : 1)
-  const amount = decimal.format(Math.abs(difference))
-  if (amount === "0") return "="
-  if (metric === "position") return (difference < 0 ? "Sube " : "Baja ") + amount
-  return (difference > 0 ? "+" : "−") + amount + (metric === "ctr" ? " pp" : "")
-}
-
-function Summary({ report }: { report: PerformanceReport }) {
-  const { current, previous } = report
-  return (
-    <CardContent className="grid gap-3">
-      <p role="status" className="flex flex-wrap gap-x-2 text-sm">
-        <span className="font-medium">{period(current)}</span>
-        <span className="text-muted-foreground">frente a {period(previous)} · Hora del Pacífico</span>
-      </p>
-      {!current.total && <p>Google no registró datos para este periodo.</p>}
-      {(current.total || previous.total) && (
-        <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-          {metrics.map((metric) => {
-            const value = current.total?.[metric] ?? null
-            const prior = previous.total?.[metric] ?? null
-            return (
-              <div className="grid gap-1 tabular-nums wrap-anywhere" key={metric}>
-                <dt className="text-muted-foreground">{names[metric]}</dt>
-                <dd className="text-xl font-semibold tracking-tight sm:text-2xl">{display(metric, value)}</dd>
-                <dd className="flex flex-wrap gap-x-2 text-xs">
-                  <span className="text-muted-foreground">Antes {display(metric, prior)}</span>
-                  {value !== null && prior !== null && <span>{change(metric, value, prior)}</span>}
-                </dd>
-              </div>
-            )
-          })}
-        </dl>
-      )}
-      <p className="text-xs text-muted-foreground">
-        El CTR mide qué porcentaje de impresiones generó clics. Su cambio se expresa en puntos porcentuales
-        (pp). La posición media mejora al acercarse a 1. El guion indica que falta el dato.
-      </p>
-    </CardContent>
-  )
-}
+import { analyticsLimit, type PerformanceReport, type PerformanceRow } from "@/shared/performance"
 
 function Value({ row, metric }: { row: PerformanceRow; metric: Metric }) {
   const value = row.current[metric]
@@ -380,7 +321,7 @@ function PerformancePanel({ siteId, busy }: { siteId: number; busy: boolean }) {
             {error}
           </CardContent>
         )}
-        {report && <Summary report={report} />}
+        {report && <MetricsSummary report={report} />}
       </Card>
       {siteReport && (
         <div className="min-w-0" hidden={!!detail}>

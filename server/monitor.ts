@@ -1,44 +1,41 @@
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import type { Pool } from "pg"
-import { GoogleError, type GoogleConsole } from "./google.ts"
+import type { Report } from "../shared/model.ts"
+import type { InspectionEngine } from "./engine.ts"
 import { snapshot } from "./snapshot.ts"
 
-type Google = Pick<GoogleConsole, "inspect">
-type Options = { siteId?: number; urlId?: number; automatic?: boolean; budgetMs?: number }
-type Summary = { checked: number; errors: number; changes: number; remaining: number; message?: string }
+type Options = {
+  siteId?: number
+  urlId?: number
+  automatic?: boolean
+  budgetMs?: number
+  pendingOnly?: boolean
+  maxChecks?: number
+}
 type Site = { id: number; pending: number; cutoff: string; last_id: number; ready: number; first: boolean }
 type Page = { id: number; url: string }
 type Reservation = { pages: Page[]; daily: number; wait_ms: number }
 
-const messages = {
-  auth: "Vuelve a conectar la cuenta de Google.",
-  permission: "Comprueba los permisos de la propiedad y la API de Search Console.",
-  quota: "Google ha limitado las consultas. Inténtalo más tarde.",
-  temporary: "No se pudo consultar Google. Inténtalo de nuevo más tarde.",
-  invalid: "Google rechazó la consulta. Revisa la propiedad y la URL.",
-}
-
-function status(verdict: string) {
-  if (verdict === "PASS") return "indexed"
-  if (verdict === "FAIL" || verdict === "NEUTRAL") return "excluded"
-  return "unknown"
-}
-
-async function inspect(google: Google, property: string, page: Page, signal: AbortSignal) {
+async function inspect(engine: InspectionEngine, property: string, page: Page, signal: AbortSignal) {
   const { id, url } = page
   try {
-    const detail = await google.inspect(property, url, signal)
-    return { id, detail, status: status(detail.verdict) }
+    return { id, ...(await engine.inspect(property, url, signal)) }
   } catch (error) {
-    const code = error instanceof GoogleError ? error.code : "temporary"
-    return { id, error: messages[code], stop: ["auth", "permission", "quota"].includes(code) }
+    return { id, ...engine.failure(error) }
   }
 }
 
 // La reserva y el consumo de cuota se confirman antes de salir a la red.
-// Una caída o un error de Google no devuelve esas consultas a la cola del día.
-async function reserve(pool: Pool, site: Site, urlId?: number) {
+// Una caída o un error del motor no devuelve esas consultas a la cola del día.
+async function reserve(
+  pool: Pool,
+  site: Site,
+  opts: Options,
+  attemptsLeft: number,
+  limits: InspectionEngine["limits"],
+) {
+  const limit = Math.min(site.first ? 1 : 20, site.pending, attemptsLeft)
   const { rows } = await pool.query<Reservation>(
     `
     WITH usage AS (
@@ -48,9 +45,9 @@ async function reserve(pool: Pool, site: Site, urlId?: number) {
       FROM usage_log WHERE site_id = $1 AND attempted_at > now() - interval '24 hours'
     ), batch AS (
       SELECT id FROM pages WHERE site_id = $1 AND id <= $5 AND ($2::int IS NULL OR id = $2)
-        AND (attempted_at IS NULL OR attempted_at < $3)
+        AND (NOT $6 OR status = 'pending') AND (attempted_at IS NULL OR attempted_at < $3)
       ORDER BY attempted_at NULLS FIRST, id
-      LIMIT (SELECT greatest(0, least($4::int, 2000 - daily, 600 - minute)) FROM usage)
+      LIMIT (SELECT greatest(0, least($4::int, $7::int - daily, $8::int - minute)) FROM usage)
     ), charged AS (
       INSERT INTO usage_log (site_id, amount)
       SELECT $1, count(*) FROM batch HAVING count(*) > 0
@@ -58,12 +55,21 @@ async function reserve(pool: Pool, site: Site, urlId?: number) {
       UPDATE pages SET attempted_at = now() WHERE id IN (SELECT id FROM batch)
       RETURNING id, url
     )
-    SELECT daily, CASE WHEN minute >= 600 THEN
+    SELECT daily, CASE WHEN minute >= $8 THEN
       ceil(extract(epoch FROM oldest + interval '1 minute' - now()) * 1000)::int ELSE 0 END AS wait_ms,
       (SELECT coalesce(json_agg(reserved ORDER BY id), '[]') FROM reserved) AS pages
     FROM usage
   `,
-    [site.id, urlId, site.cutoff, site.first ? 1 : Math.min(20, site.pending), site.last_id],
+    [
+      site.id,
+      opts.urlId,
+      site.cutoff,
+      limit,
+      site.last_id,
+      opts.pendingOnly ?? false,
+      limits.perDay,
+      limits.perMinute,
+    ],
   )
   return rows[0]
 }
@@ -100,12 +106,14 @@ async function save(pool: Pool, siteId: number, results: Awaited<ReturnType<type
   return rows[0].changes
 }
 
-export async function runChecks(pool: Pool, google: Google, opts: Options): Promise<Summary> {
+export async function runChecks(pool: Pool, engine: InspectionEngine, opts: Options): Promise<Report> {
+  const { limits } = engine
   const { siteId, urlId, automatic = false, budgetMs = 240_000 } = opts
   if (!automatic && !siteId) throw new Error("Selecciona una propiedad para la revisión manual.")
+  let attemptsLeft = Math.max(0, Math.floor(opts.maxChecks ?? Infinity))
   // Dejar margen para guardar la última respuesta y liberar la propiedad.
   const deadline = Date.now() + Math.floor(Math.min(240_000, budgetMs) - Math.min(2_000, budgetMs / 10))
-  const summary: Summary = { checked: 0, errors: 0, changes: 0, remaining: 0 }
+  const summary: Report = { checked: 0, errors: 0, changes: 0, remaining: 0 }
   const { rows: queue } = await pool.query<Site>(
     `
     WITH start AS (
@@ -115,15 +123,16 @@ export async function runChecks(pool: Pool, google: Google, opts: Options): Prom
     FROM sites s JOIN pages p ON p.site_id = s.id CROSS JOIN start
     WHERE (NOT $1 OR s.enabled) AND ($2::int IS NULL OR s.id = $2)
       AND ($3::int IS NULL OR p.id = $3) AND (p.attempted_at IS NULL OR p.attempted_at < cutoff)
+      AND (NOT $4 OR p.status = 'pending')
     GROUP BY s.id, cutoff
     ORDER BY (SELECT max(attempted_at) FROM usage_log WHERE site_id = s.id) NULLS FIRST, s.id
   `,
-    [automatic, siteId, urlId],
+    [automatic, siteId, urlId, opts.pendingOnly ?? false],
   )
   summary.remaining = queue.reduce((sum, site) => sum + site.pending, 0)
 
   // Alternar propiedades por lote. Si una agota su minuto, dar paso a las demás.
-  while (queue.length && Date.now() < deadline) {
+  while (queue.length && attemptsLeft > 0 && Date.now() < deadline) {
     const index = queue.findIndex((site) => site.ready <= Date.now())
     if (index === -1) {
       const next = Math.min(...queue.map((site) => site.ready))
@@ -153,28 +162,37 @@ export async function runChecks(pool: Pool, google: Google, opts: Options): Prom
         summary.message ??= "Quedaron URL pendientes por el límite de tiempo."
         break
       }
-      const { pages, daily, wait_ms } = await reserve(pool, site, urlId)
+      const { pages, daily, wait_ms } = await reserve(pool, site, opts, attemptsLeft, limits)
       if (!pages.length) {
-        if (daily >= 2000) error = "Se alcanzó el límite de 2.000 consultas en 24 horas para la propiedad."
+        if (daily >= limits.perDay)
+          error = `Se alcanzó el límite de ${limits.perDay.toLocaleString("es-EC")} consultas en 24 horas para la propiedad.`
         else if (wait_ms) {
           site.ready = Date.now() + wait_ms
           if (automatic && site.ready < deadline) queue.push(site)
-          else error = "Se alcanzó el límite de 600 consultas por minuto para la propiedad."
+          else error = `Se alcanzó el límite de ${limits.perMinute} consultas por minuto para la propiedad.`
         } else summary.remaining -= site.pending
         continue
       }
 
       // Probar primero una URL para detectar problemas de autorización o cuota.
       site.first = false
+      attemptsLeft -= pages.length
       const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()))
-      const results = await Promise.all(pages.map((page) => inspect(google, owner.property, page, signal)))
+      const results = await Promise.all(pages.map((page) => inspect(engine, owner.property, page, signal)))
       summary.changes += await save(pool, site.id, results)
-      const errors = results.filter((result) => result.error).length
-      summary.errors += errors
-      summary.checked += results.length - errors
+      const failures = results.filter((result) => "error" in result)
+      summary.errors += failures.length
+      summary.checked += results.length - failures.length
       summary.remaining -= results.length
       site.pending -= results.length
-      error = results.find((result) => result.stop)?.error ?? null
+      const auth = failures.find((failure) => failure.reconnect)
+      error = auth?.error ?? failures.find((failure) => failure.stop)?.error ?? null
+      if (auth) {
+        summary.reconnect = true
+        summary.message = auth.error
+        // El acceso es común a las propiedades de esta conexión.
+        break
+      }
       if (!error && site.pending > 0) queue.push(site)
     } finally {
       if (error) summary.message ??= error
@@ -188,6 +206,6 @@ export async function runChecks(pool: Pool, google: Google, opts: Options): Prom
       )
     }
   }
-  if (queue.length) summary.message ??= "Quedaron URL pendientes por el límite de tiempo."
+  if (queue.length && attemptsLeft > 0) summary.message ??= "Quedaron URL pendientes por el límite de tiempo."
   return summary
 }

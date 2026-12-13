@@ -8,6 +8,9 @@ import { runBingChecks } from "@/server/bing-monitor"
 import { YandexError } from "@/server/yandex"
 import { linkYandex, unlinkYandex, yandexProperties } from "@/server/yandex-store"
 import { runYandexChecks } from "@/server/yandex-monitor"
+import { BraveError, checkBrave } from "@/server/brave"
+import { IndexNowError } from "@/server/indexnow"
+import { disableIndexNow, runIndexNow } from "@/server/indexnow-monitor"
 import { cookieOptions, oauthName, session, sessionName } from "@/server/session"
 import {
   connection,
@@ -127,6 +130,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
     if (action === "history") return json(await history(db, id, number(data.pageId)))
     const site = await siteById(db, id)
+    if (action === "brave-check") return json(await checkBrave(db, site, data.query, request.signal))
+    if (action === "indexnow-enable") return json(await runIndexNow(db, { site, activate: true }))
+    if (action === "indexnow-check") return json(await runIndexNow(db, { site }))
+    if (action === "indexnow-disable") return json(await disableIndexNow(db, site))
     if (action === "yandex-properties") return json(await yandexProperties(db, site, request.signal))
     if (action === "yandex-link") return json(await linkYandex(db, site, data.property, request.signal))
     if (action === "yandex-unlink") return json(await unlinkYandex(db, site))
@@ -176,6 +183,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       error instanceof SitemapError ||
       error instanceof GoogleError ||
       error instanceof BingError ||
+      error instanceof BraveError ||
+      error instanceof IndexNowError ||
       error instanceof YandexError
     )
       return json({ error: error.message }, 400)

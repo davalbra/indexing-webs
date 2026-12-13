@@ -1,9 +1,8 @@
 import type { Pool } from "pg"
-import { trackedUrls } from "./database.ts"
 import { GoogleError, type GoogleConsole } from "./google.ts"
 import { InputError } from "./security.ts"
 import { parseSitemap, readSitemap } from "./sitemap.ts"
-import { collect, normalize } from "./urls.ts"
+import { collect, normalize, trackedUrls } from "./urls.ts"
 import type { Preview, Site, Sources } from "../shared/model.ts"
 
 // Search Analytics usa fechas inclusivas en la zona del Pacífico. Se excluye hoy.

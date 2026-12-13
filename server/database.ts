@@ -155,15 +155,6 @@ export async function listPages(db: Pool, siteId: number, q: PageQuery): Promise
   return { rows: list.rows, count: count.rows[0].n }
 }
 
-export async function trackedUrls(db: Pool, siteId: number, urls: string[]) {
-  if (!urls.length) return new Set<string>()
-  const { rows } = await db.query<{ url: string }>(
-    "SELECT url FROM pages WHERE site_id=$1 AND url=ANY($2::text[])",
-    [siteId, urls],
-  )
-  return new Set(rows.map((row) => row.url))
-}
-
 export async function history(db: Pool, siteId: number, pageId: number): Promise<History> {
   const { rows } = await db.query(
     `SELECT ${pageFields}, p.detail,

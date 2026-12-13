@@ -72,7 +72,7 @@ export async function syncEnginePages(db: PoolClient, siteId: number) {
     `
     INSERT INTO engine_pages (site_id,page_id)
     SELECT e.id, p.id FROM engine_sites e JOIN pages p ON p.site_id=e.site_id
-    WHERE e.site_id=$1 AND e.linked AND ${matchesPrefix}
+    WHERE e.site_id=$1 AND e.linked AND e.engine IN ('bing','yandex') AND ${matchesPrefix}
     ON CONFLICT DO NOTHING
   `,
     [siteId],

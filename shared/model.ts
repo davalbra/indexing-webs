@@ -62,6 +62,24 @@ export type YandexPage = {
   detail: Inspection | null
   error: string | null
 }
+export type IndexNowReport = {
+  checked: number
+  sent: number
+  receipt: 200 | 202 | null
+  baseline: boolean
+  skipped: number
+}
+export type IndexNowStatus = {
+  configured: boolean
+  compatible: boolean
+  host: string | null
+  linked: boolean
+  pages: number
+  latestCheck: string | null
+  lastError: string | null
+  skipped: number
+  notification: { count: number; receipt: 200 | 202; at: string } | null
+}
 export type PageRow = {
   id: number
   url: string

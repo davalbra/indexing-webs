@@ -17,6 +17,30 @@ type Site = { id: number; pending: number; cutoff: string; last_id: number; read
 type Page = { id: number; url: string }
 type Reservation = { pages: Page[]; daily: number; wait_ms: number }
 
+// Identificadores SQL fijos del servidor. Las URL de los motores adicionales
+// se leen siempre del inventario de la propiedad, sin mantener copias.
+const stores = {
+  google: {
+    sites: "sites",
+    pages: "pages",
+    usage: "usage_log",
+    inspections: "inspections",
+    scope: "true",
+    enabled: "s.enabled",
+    url: "url",
+  },
+  bing: {
+    sites: "engine_sites",
+    pages: "engine_pages",
+    usage: "engine_usage_log",
+    inspections: "engine_inspections",
+    scope: "s.engine = 'bing' AND s.linked AND EXISTS (SELECT 1 FROM engine_connections WHERE engine='bing')",
+    enabled: "(SELECT enabled FROM sites WHERE id=s.site_id)",
+    url: "(SELECT url FROM pages WHERE id = p.page_id)",
+  },
+} as const
+type Store = (typeof stores)[keyof typeof stores]
+
 async function inspect(engine: InspectionEngine, property: string, page: Page, signal: AbortSignal) {
   const { id, url } = page
   try {
@@ -34,6 +58,7 @@ async function reserve(
   opts: Options,
   attemptsLeft: number,
   limits: InspectionEngine["limits"],
+  store: Store,
 ) {
   const limit = Math.min(site.first ? 1 : 20, site.pending, attemptsLeft)
   const { rows } = await pool.query<Reservation>(
@@ -42,18 +67,18 @@ async function reserve(
       SELECT coalesce(sum(amount), 0)::int AS daily,
         coalesce(sum(amount) FILTER (WHERE attempted_at > now() - interval '1 minute'), 0)::int AS minute,
         min(attempted_at) FILTER (WHERE attempted_at > now() - interval '1 minute') AS oldest
-      FROM usage_log WHERE site_id = $1 AND attempted_at > now() - interval '24 hours'
+      FROM ${store.usage} WHERE site_id = $1 AND attempted_at > now() - interval '24 hours'
     ), batch AS (
-      SELECT id FROM pages WHERE site_id = $1 AND id <= $5 AND ($2::int IS NULL OR id = $2)
+      SELECT id FROM ${store.pages} WHERE site_id = $1 AND id <= $5 AND ($2::int IS NULL OR id = $2)
         AND (NOT $6 OR status = 'pending') AND (attempted_at IS NULL OR attempted_at < $3)
       ORDER BY attempted_at NULLS FIRST, id
       LIMIT (SELECT greatest(0, least($4::int, $7::int - daily, $8::int - minute)) FROM usage)
     ), charged AS (
-      INSERT INTO usage_log (site_id, amount)
+      INSERT INTO ${store.usage} (site_id, amount)
       SELECT $1, count(*) FROM batch HAVING count(*) > 0
     ), reserved AS (
-      UPDATE pages SET attempted_at = now() WHERE id IN (SELECT id FROM batch)
-      RETURNING id, url
+      UPDATE ${store.pages} AS p SET attempted_at = now() WHERE id IN (SELECT id FROM batch)
+      RETURNING p.id, ${store.url} AS url
     )
     SELECT daily, CASE WHEN minute >= $8 THEN
       ceil(extract(epoch FROM oldest + interval '1 minute' - now()) * 1000)::int ELSE 0 END AS wait_ms,
@@ -76,24 +101,29 @@ async function reserve(
 
 // Un veredicto incierto no rompe la secuencia de estados definitivos.
 // Si falla la petición solo cambia last_error, sin inspección ni alerta nueva.
-async function save(pool: Pool, siteId: number, results: Awaited<ReturnType<typeof inspect>>[]) {
+async function save(
+  pool: Pool,
+  store: Store,
+  siteId: number,
+  results: Awaited<ReturnType<typeof inspect>>[],
+) {
   const { rows } = await pool.query<{ changes: number }>(
     `
     WITH results AS (
       SELECT r.*, CASE WHEN p.status IN ('indexed','excluded') THEN p.status ELSE (
-        SELECT status FROM inspections WHERE page_id = p.id AND status IN ('indexed','excluded')
+        SELECT status FROM ${store.inspections} WHERE page_id = p.id AND status IN ('indexed','excluded')
         ORDER BY checked_at DESC, id DESC LIMIT 1
       ) END AS definitive
       FROM jsonb_to_recordset($2) AS r(id int, status text, detail jsonb, error text)
-      JOIN pages p ON p.id = r.id WHERE p.site_id = $1
+      JOIN ${store.pages} p ON p.id = r.id WHERE p.site_id = $1
     ), recorded AS (
-      INSERT INTO inspections (page_id, status, detail, previous)
+      INSERT INTO ${store.inspections} (page_id, status, detail, previous)
       SELECT id, status, detail,
         CASE WHEN status IN ('indexed','excluded') AND status <> definitive THEN definitive END
       FROM results WHERE error IS NULL
       RETURNING previous
     ), updated AS (
-      UPDATE pages p SET last_error = r.error,
+      UPDATE ${store.pages} p SET last_error = r.error,
         status = coalesce(r.status, p.status), detail = coalesce(r.detail, p.detail),
         checked_at = CASE WHEN r.error IS NULL THEN now() ELSE p.checked_at END
       FROM results r WHERE p.id = r.id
@@ -102,12 +132,13 @@ async function save(pool: Pool, siteId: number, results: Awaited<ReturnType<type
   `,
     [siteId, JSON.stringify(results)],
   )
-  await snapshot(pool, siteId)
+  if (store === stores.google) await snapshot(pool, siteId)
   return rows[0].changes
 }
 
 export async function runChecks(pool: Pool, engine: InspectionEngine, opts: Options): Promise<Report> {
   const { limits } = engine
+  const store = stores[engine.provider]
   const { siteId, urlId, automatic = false, budgetMs = 240_000 } = opts
   if (!automatic && !siteId) throw new Error("Selecciona una propiedad para la revisión manual.")
   let attemptsLeft = Math.max(0, Math.floor(opts.maxChecks ?? Infinity))
@@ -120,12 +151,12 @@ export async function runChecks(pool: Pool, engine: InspectionEngine, opts: Opti
       SELECT CASE WHEN $1 THEN date_trunc('day', now(), 'America/Guayaquil') ELSE now() END AS cutoff
     )
     SELECT s.id, count(*)::int AS pending, max(p.id) AS last_id, cutoff::text, 0 AS ready, true AS first
-    FROM sites s JOIN pages p ON p.site_id = s.id CROSS JOIN start
-    WHERE (NOT $1 OR s.enabled) AND ($2::int IS NULL OR s.id = $2)
+    FROM ${store.sites} s JOIN ${store.pages} p ON p.site_id = s.id CROSS JOIN start
+    WHERE ${store.scope} AND (NOT $1 OR ${store.enabled}) AND ($2::int IS NULL OR s.id = $2)
       AND ($3::int IS NULL OR p.id = $3) AND (p.attempted_at IS NULL OR p.attempted_at < cutoff)
       AND (NOT $4 OR p.status = 'pending')
     GROUP BY s.id, cutoff
-    ORDER BY (SELECT max(attempted_at) FROM usage_log WHERE site_id = s.id) NULLS FIRST, s.id
+    ORDER BY (SELECT max(attempted_at) FROM ${store.usage} WHERE site_id = s.id) NULLS FIRST, s.id
   `,
     [automatic, siteId, urlId, opts.pendingOnly ?? false],
   )
@@ -146,8 +177,9 @@ export async function runChecks(pool: Pool, engine: InspectionEngine, opts: Opti
       rows: [owner],
     } = await pool.query<{ property: string }>(
       `
-      UPDATE sites SET lock_id = $2, lock_until = now() + interval '5 minutes'
-      WHERE id = $1 AND (lock_until IS NULL OR lock_until <= now()) AND (enabled OR NOT $3)
+      UPDATE ${store.sites} AS s SET lock_id = $2, lock_until = now() + interval '5 minutes'
+      WHERE s.id = $1 AND ${store.scope} AND (lock_until IS NULL OR lock_until <= now())
+        AND (${store.enabled} OR NOT $3)
       RETURNING property
     `,
       [site.id, lock, automatic],
@@ -162,7 +194,7 @@ export async function runChecks(pool: Pool, engine: InspectionEngine, opts: Opti
         summary.message ??= "Quedaron URL pendientes por el límite de tiempo."
         break
       }
-      const { pages, daily, wait_ms } = await reserve(pool, site, opts, attemptsLeft, limits)
+      const { pages, daily, wait_ms } = await reserve(pool, site, opts, attemptsLeft, limits, store)
       if (!pages.length) {
         if (daily >= limits.perDay)
           error = `Se alcanzó el límite de ${limits.perDay.toLocaleString("es-EC")} consultas en 24 horas para la propiedad.`
@@ -179,18 +211,20 @@ export async function runChecks(pool: Pool, engine: InspectionEngine, opts: Opti
       attemptsLeft -= pages.length
       const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()))
       const results = await Promise.all(pages.map((page) => inspect(engine, owner.property, page, signal)))
-      summary.changes += await save(pool, site.id, results)
+      summary.changes += await save(pool, store, site.id, results)
       const failures = results.filter((result) => "error" in result)
       summary.errors += failures.length
       summary.checked += results.length - failures.length
       summary.remaining -= results.length
       site.pending -= results.length
       const auth = failures.find((failure) => failure.reconnect)
-      error = auth?.error ?? failures.find((failure) => failure.stop)?.error ?? null
-      if (auth) {
-        summary.reconnect = true
-        summary.message = auth.error
-        // El acceso es común a las propiedades de esta conexión.
+      const throttled = failures.find((failure) => failure.throttled)
+      error = auth?.error ?? throttled?.error ?? failures.find((failure) => failure.stop)?.error ?? null
+      if (auth || throttled) {
+        if (auth) summary.reconnect = true
+        if (throttled) summary.throttled = true
+        summary.message = error ?? undefined
+        // Un rechazo de la cuenta afecta a todas sus propiedades.
         break
       }
       if (!error && site.pending > 0) queue.push(site)
@@ -198,7 +232,7 @@ export async function runChecks(pool: Pool, engine: InspectionEngine, opts: Opti
       if (error) summary.message ??= error
       await pool.query(
         `
-        UPDATE sites SET lock_id = NULL, lock_until = NULL,
+        UPDATE ${store.sites} SET lock_id = NULL, lock_until = NULL,
           last_error = CASE WHEN $3 THEN $4 ELSE last_error END
         WHERE id = $1 AND lock_id = $2
       `,

@@ -20,6 +20,7 @@ Monitor privado de indexación en Google Search Console y Yandex Webmaster, con 
 | `BING_WEBMASTER_API_KEY` | Clave opcional de Bing Webmaster Tools. Solo la leen el servidor y el monitor. |
 | `YANDEX_WEBMASTER_TOKEN` | Token OAuth opcional de Yandex Webmaster. Guarda solo el valor del token, sin el prefijo `OAuth`. |
 | `BRAVE_SEARCH_API_KEY` | Clave privada opcional del plan Search de Brave. |
+| `BRAVE_SEARCH_EXPIRES_AT` | Fecha y hora de corte opcionales en UTC. Usa `AAAA-MM-DDTHH:mm:ssZ` o el mismo formato con tres dígitos de milisegundos. |
 | `INDEXNOW_HOST` | Dominio HTTPS exacto del sitemap, por ejemplo `www.example.org`, sin protocolo ni ruta. |
 | `INDEXNOW_KEY` | Clave de verificación pública de IndexNow. Debe coincidir con el nombre y contenido del archivo publicado. |
 | `APP_SECRET` | Secreto aleatorio para cifrar el token de Google y las cookies. Al cambiarlo debes volver a autorizar Google. |
@@ -81,9 +82,10 @@ Publica el sitemap y decláralo en `robots.txt` mediante una línea como `Sitema
 
 ## Consultar posiciones en Brave Search
 
-1. En [Brave Search API](https://api-dashboard.search.brave.com/), activa **Search** y crea una clave en **API Keys**. Si eliges la opción gratuita de prepago, comprueba el crédito disponible y deja desactivada la recarga automática para evitar compras automáticas. [Brave explica los requisitos, límites y condiciones de conservación](https://api-dashboard.search.brave.com/documentation/resources/help-feedback).
+1. En [Brave Search API](https://api-dashboard.search.brave.com/), activa **Search** y usa la clave de **API Keys**. Para usar solo el crédito gratuito de prepago, deja **Auto-reload** desactivado en **Credits balance** y selecciona **Free** en el límite de gasto de [Usage limits](https://api-dashboard.search.brave.com/app/subscriptions/usage-limits). Puedes fijar además un máximo mensual de solicitudes. Se aplica el primer límite que se alcance. [Brave explica los requisitos, límites y condiciones de conservación](https://api-dashboard.search.brave.com/documentation/resources/help-feedback).
 2. Guarda el valor solo en `BRAVE_SEARCH_API_KEY` en `.env.local` o en el entorno del servidor. Reinicia Indexa. Sin clave, **Buscar en Brave** abre una búsqueda pública por dominio.
 3. Cada envío del formulario en **Resumen → Brave Search** hace una [consulta web](https://api-dashboard.search.brave.com/api-reference/web/search/get) en español, sin restringir el país. El servidor compara hasta 20 resultados con las URLs de la propiedad y muestra las coincidencias y sus posiciones. La ausencia en la muestra no confirma una exclusión. Las consultas son manuales. Ni el monitor ni la carga del panel consumen crédito de Brave. Indexa no guarda las consultas ni los resultados.
+4. Para limitar el uso en el tiempo, define `BRAVE_SEARCH_EXPIRES_AT` en el servidor de Indexa. Por ejemplo, `2030-04-15T18:09:00Z` bloquea nuevas consultas a partir de las 13:09 del 15 de abril de 2030 en Ecuador continental. La fecha se mantiene al reiniciar y al renovarse el saldo mensual. Una fecha inválida bloquea la API. Dejar la variable vacía permite consultas sin fecha de fin. El corte solo afecta a esta instalación de Indexa. El plan, la clave y los límites de pago se administran en Brave.
 
 ## Seguimiento y límites
 

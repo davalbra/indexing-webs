@@ -3,7 +3,7 @@ import { attachDatabasePool } from "@vercel/functions"
 import { GoogleConsole, googleEngine, GoogleError } from "./google.ts"
 import { InputError, seal, settings, unseal } from "./security.ts"
 import { bingSummary } from "./bing-store.ts"
-import { braveConfigured } from "./brave.ts"
+import { braveAccess, braveConfigured } from "./brave.ts"
 import { syncEnginePages } from "./engine-store.ts"
 import { indexNowSummary } from "./indexnow-monitor.ts"
 import { yandexSummary } from "./yandex-store.ts"
@@ -75,7 +75,8 @@ export async function siteById(db: Pool, id: number) {
 export async function summary(db: Pool, id?: number): Promise<Summary> {
   const { rows: sites } = await db.query<Site>(`SELECT ${siteFields} FROM sites ORDER BY id`)
   const site = sites.find((s) => s.id === id) ?? sites[0] ?? null
-  const base = { sites, site, braveConfigured: braveConfigured() }
+  const brave = braveAccess()
+  const base = { sites, site, brave, braveConfigured: braveConfigured(brave) }
   if (!site)
     return {
       ...base,

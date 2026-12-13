@@ -40,8 +40,8 @@ export function braveAccess(): BraveAccess {
   return { state: apiKey() ? "active" : "missing", expiresAt }
 }
 
-export function braveConfigured() {
-  return braveAccess().state === "active"
+export function braveConfigured(access = braveAccess()) {
+  return access.state === "active"
 }
 
 async function search(q: string, key: string, signal?: AbortSignal): Promise<string[]> {

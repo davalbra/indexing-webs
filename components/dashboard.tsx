@@ -9,7 +9,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  CircleHelp,
   FileText,
   Globe2,
   LayoutDashboard,
@@ -36,11 +35,22 @@ import { Spinner } from "@/components/ui/spinner"
 import { Badge } from "@/components/reui/badge"
 import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert"
 import { date, errorText, num, post } from "@/lib/client"
-import { siteName, total, type PageQuery, type Report, type Summary } from "@/shared/model"
+import {
+  googleLimits,
+  propertyType,
+  siteName,
+  total,
+  type ImportResult,
+  type PageList,
+  type PageQuery,
+  type Report,
+  type Summary,
+} from "@/shared/model"
 import { GoogleMark } from "./google-mark"
 import { Overview } from "./overview"
 import { State, Urls } from "./urls"
-import { AddUrls, Confirm, Connect, Details, Properties } from "./dialogs"
+import { Importer, type ImportProps } from "./importer"
+import { AddUrls, Confirm, Connect, Details, Properties, PropertyList } from "./dialogs"
 
 const tabs = [
   ["overview", "Resumen", LayoutDashboard],
@@ -92,29 +102,45 @@ function Changes({ data, open, browse }: { data: Summary; open: (id: number) => 
   )
 }
 
-export function Dashboard({ initial, today }: { initial: Summary; today: string }) {
+export function Dashboard({
+  initial,
+  initialPages,
+  today,
+}: {
+  initial: Summary
+  initialPages?: PageList
+  today: string
+}) {
   const [data, setData] = useState(initial)
   const [tab, setTab] = useState<Tab>("overview")
   const [modal, setModal] = useState<Modal>(null)
   const [filter, setFilter] = useState<PageQuery["status"]>("all")
-  const [busy, setBusy] = useState(false)
+  const [coverage, setCoverage] = useState<string>()
+  const [action, setAction] = useState<"select" | "import" | "check" | "save" | null>(null)
+  const busy = !!action
   const [problem, setProblem] = useState("")
   const { theme, setTheme } = useTheme()
   const { site, changes } = data
+  const hasUrls = total(data.counts) > 0
+  const showImport = !!site && !hasUrls && tab !== "settings"
+  const connect = () => setModal("connect")
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     const result = params.get("google")
     if (result) {
-      window.history.replaceState(null, "", window.location.pathname)
+      params.delete("google")
+      window.history.replaceState(null, "", window.location.pathname + (params.size ? "?" + params : ""))
       if (result === "ok") toast.success("Google conectado")
+      else if (result === "cancelled") toast.info("Se canceló la autorización de Google.")
       else toast.error("No se pudo renovar el acceso a Google.")
     }
   }, [])
 
-  function show(next: Tab, status: PageQuery["status"] = "all") {
+  function show(next: Tab, status: PageQuery["status"] = "all", reason?: string) {
     setTab(next)
     setFilter(status)
+    setCoverage(reason)
     window.scrollTo(0, 0)
   }
   const add = () => setModal(site ? "add" : "property")
@@ -122,36 +148,105 @@ export function Dashboard({ initial, today }: { initial: Summary; today: string 
     const next = await post<Summary>("summary", { siteId: id })
     setData(next)
     setProblem("")
+    if (next.site && next.site.id !== site?.id) {
+      const location = new URL(window.location.href)
+      location.searchParams.set("site", String(next.site.id))
+      window.history.replaceState(null, "", location)
+    }
   }
   async function perform(work: () => Promise<void>) {
     if (busy) return
-    setBusy(true)
+    setAction("save")
     try {
       await work()
     } catch (error) {
       setProblem(errorText(error))
       toast.error(errorText(error))
     } finally {
-      setBusy(false)
+      setAction(null)
+    }
+  }
+  async function select(property: string) {
+    if (busy) return
+    setAction("select")
+    try {
+      const selected =
+        data.sites.find((s) => s.property === property) ??
+        (await post<{ id: number }>("add-site", { property }))
+      await refresh(selected.id)
+      setModal(null)
+      show("overview")
+    } finally {
+      setAction(null)
+    }
+  }
+  const propertyProps = { sites: data.sites, select, connect, disabled: busy }
+
+  async function runInspection(pageId?: number, firstBatch = false) {
+    if (!site) return
+    setAction("check")
+    const controller = new AbortController()
+    async function progress() {
+      try {
+        const update = await post<Summary>("summary", { siteId: site?.id }, controller.signal)
+        if (!controller.signal.aborted) setData(update)
+      } catch {
+        // La actualización final informa cualquier problema de conexión.
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(progress, 4000)
+    }
+    let timer = window.setTimeout(progress, 4000)
+    try {
+      const pendingOnly = !pageId && (firstBatch || data.counts.pending > 0)
+      const r = await post<Report>("inspect", { siteId: site.id, pageId, pendingOnly, firstBatch })
+      const text = [
+        num(r.checked) + (r.checked === 1 ? " revisada" : " revisadas"),
+        num(r.changes) + (r.changes === 1 ? " cambio" : " cambios"),
+        num(r.errors) + (r.errors === 1 ? " error" : " errores"),
+        num(r.remaining) + (r.remaining === 1 ? " pendiente" : " pendientes"),
+      ].join(" · ")
+      if (r.message || r.errors) toast.warning(r.message || "Revisión con errores", { description: text })
+      else toast.success(r.remaining ? "Lote revisado" : "Revisión completada", { description: text })
+      if (r.reconnect) connect()
+    } finally {
+      controller.abort()
+      window.clearTimeout(timer)
+      await refresh()
     }
   }
   function inspect(pageId?: number) {
-    if (!site) return
-    void perform(async () => {
-      const r = await post<Report>("inspect", { siteId: site.id, pageId })
-      const text =
-        num(r.checked) +
-        " revisadas · " +
-        num(r.changes) +
-        " cambios · " +
-        num(r.errors) +
-        " errores · " +
-        num(r.remaining) +
-        " pendientes"
-      if (r.message || r.errors) toast.warning(r.message || "Revisión con errores", { description: text })
-      else toast.success("Revisión completada", { description: text })
-      await refresh()
-    })
+    void perform(() => runInspection(pageId))
+  }
+  const submit: ImportProps["submit"] = async (kind, input, review) => {
+    if (!site || busy) throw new Error("Hay otra operación en curso.")
+    setAction("import")
+    try {
+      const result = await post<ImportResult>("import", { siteId: site.id, kind, input })
+      if (!result.added)
+        throw new Error(
+          "Todas las URLs válidas ya están en seguimiento." +
+            (result.rejected
+              ? " Se descartaron " + num(result.rejected) + " inválidas o ajenas a la propiedad."
+              : ""),
+        )
+      const skipped = [
+        result.duplicates && num(result.duplicates) + " duplicadas",
+        result.rejected && num(result.rejected) + " inválidas o ajenas a la propiedad",
+      ].filter(Boolean)
+      toast.success(num(result.added) + (result.added === 1 ? " URL añadida" : " URLs añadidas"), {
+        description: skipped.length ? "Se omitieron " + skipped.join(" y ") + "." : undefined,
+      })
+      setModal(null)
+      show("overview")
+      try {
+        await refresh()
+        if (review) await runInspection(undefined, true)
+      } catch (error) {
+        setProblem("Las URLs se guardaron. " + errorText(error))
+      }
+    } finally {
+      setAction(null)
+    }
   }
   function end(action: "disconnect" | "logout") {
     void perform(async () => {
@@ -162,77 +257,84 @@ export function Dashboard({ initial, today }: { initial: Summary; today: string 
   return (
     <>
       <header className="border-b bg-card">
-        <div className="mx-auto flex max-w-[1344px] flex-wrap items-center gap-x-3 px-4 sm:px-7 lg:gap-x-6 lg:px-10">
+        <div className="mx-auto flex max-w-[1344px] flex-wrap items-center gap-x-2 px-4 sm:gap-x-3 sm:px-7 lg:gap-x-4 lg:px-10 xl:gap-x-6">
           <button
             onClick={() => show("overview")}
-            className="flex h-[70px] items-center gap-1.5 text-[24px] font-bold tracking-[-.055em] max-lg:h-15"
+            className="flex h-[70px] items-center gap-1.5 text-[24px] font-bold tracking-[-.055em] max-lg:h-15 max-sm:text-xl"
             aria-label="Indexa, ir al resumen"
           >
-            <Image src="/logo.svg" width={35} height={35} alt="" priority />
+            <Image src="/logo.svg" width={35} height={35} alt="" className="max-sm:size-7" priority />
             Indexa
           </button>
           <div className="h-6 w-px bg-border max-sm:hidden" />
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                disabled={busy}
-                className="min-w-0 max-sm:max-w-[46vw]"
-                aria-label="Elegir propiedad"
-              >
-                <Globe2 className="text-muted-foreground" />
-                <span className="max-w-44 truncate">{site ? siteName(site.property) : "Elegir sitio"}</span>
-                <ChevronDown className="text-muted-foreground" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent className="w-72">
-              {data.sites.map((s) => (
-                <DropdownMenuItem
-                  key={s.id}
-                  onSelect={() => {
-                    if (s.id !== site?.id)
-                      void perform(async () => {
-                        await refresh(s.id)
-                        show("overview")
-                      })
-                  }}
+          {site && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  disabled={busy}
+                  className="min-w-0 max-sm:max-w-[calc(100%-11rem)]"
+                  aria-label={"Elegir propiedad, actual " + siteName(site.property)}
                 >
-                  <span className="truncate">{s.property}</span>
-                  {s.id === site?.id && <Check className="ml-auto" />}
+                  <Globe2 className="text-muted-foreground max-sm:hidden" />
+                  <span className="max-w-40 truncate">{siteName(site.property)}</span>
+                  <ChevronDown className="text-muted-foreground" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent className="w-72">
+                {data.sites.map((s) => (
+                  <DropdownMenuItem
+                    key={s.id}
+                    onSelect={() => {
+                      if (s.id !== site.id)
+                        void perform(async () => {
+                          await refresh(s.id)
+                          show("overview")
+                        })
+                    }}
+                  >
+                    <span className="grid min-w-0">
+                      <span className="truncate">{siteName(s.property)}</span>
+                      <span className="text-xs text-muted-foreground">{propertyType(s.property)}</span>
+                    </span>
+                    {s.id === site.id && <Check className="ml-auto" />}
+                  </DropdownMenuItem>
+                ))}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => setModal("property")}>
+                  <Plus />
+                  Añadir propiedad
                 </DropdownMenuItem>
-              ))}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => setModal("property")}>
-                <Plus />
-                Añadir propiedad
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           <nav
             aria-label="Navegación principal"
-            className="flex self-stretch gap-5 max-lg:order-last max-lg:h-12 max-lg:w-full max-lg:justify-between max-sm:gap-2 lg:ml-5 xl:gap-8"
+            className="flex self-stretch gap-5 max-lg:order-last max-lg:h-12 max-lg:w-full max-lg:justify-between max-sm:gap-2 xl:ml-5 xl:gap-8"
           >
-            {tabs.map(([key, label, Icon]) => (
-              <button
-                key={key}
-                aria-current={tab === key ? "page" : undefined}
-                onClick={() => show(key)}
-                className={
-                  "relative flex items-center gap-1.5 font-medium transition-colors hover:text-primary max-sm:text-xs " +
-                  (tab === key
-                    ? "text-primary after:absolute after:inset-x-0 after:bottom-0 after:h-[3px] after:rounded-full after:bg-primary"
-                    : "text-muted-foreground")
-                }
-              >
-                <Icon className="size-4 max-sm:hidden" />
-                {label}
-                {key === "changes" && changes.length > 0 && (
-                  <Badge variant="primary-light" radius="full">
-                    {changes.length}
-                  </Badge>
-                )}
-              </button>
-            ))}
+            {tabs
+              .filter(([key]) => hasUrls || key === "overview" || key === "settings")
+              .map(([key, label, Icon]) => (
+                <button
+                  key={key}
+                  aria-current={tab === key ? "page" : undefined}
+                  onClick={() => show(key)}
+                  className={
+                    "relative flex items-center gap-1.5 font-medium transition-colors hover:text-primary max-sm:text-xs " +
+                    (tab === key
+                      ? "text-primary after:absolute after:inset-x-0 after:bottom-0 after:h-[3px] after:rounded-full after:bg-primary"
+                      : "text-muted-foreground")
+                  }
+                >
+                  <Icon className="size-4 max-sm:hidden" />
+                  {label}
+                  {key === "changes" && changes.length > 0 && (
+                    <Badge variant="primary-light" radius="full" className="max-[375px]:hidden">
+                      {changes.length}
+                    </Badge>
+                  )}
+                </button>
+              ))}
           </nav>
           <div className="ml-auto flex items-center gap-1">
             <Button
@@ -247,13 +349,10 @@ export function Dashboard({ initial, today }: { initial: Summary; today: string 
             <Button
               variant="ghost"
               size="icon"
-              aria-label="Ayuda"
-              onClick={() => show("settings")}
-              className="max-sm:hidden"
+              aria-label="Cerrar sesión"
+              disabled={busy}
+              onClick={() => end("logout")}
             >
-              <CircleHelp />
-            </Button>
-            <Button variant="ghost" size="icon" aria-label="Cerrar sesión" onClick={() => end("logout")}>
               <LogOut />
             </Button>
           </div>
@@ -261,41 +360,66 @@ export function Dashboard({ initial, today }: { initial: Summary; today: string 
       </header>
       <main className="mx-auto flex max-w-[1344px] flex-col gap-5 px-4 py-6 sm:px-7 lg:px-10 lg:py-8">
         <div className="flex flex-wrap items-center justify-between gap-4 pb-1">
-          <div className="grid gap-1.5">
+          <div className="grid min-w-0 gap-1.5">
             <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="text-2xl font-semibold tracking-tight sm:text-[28px]">
-                {
-                  {
-                    overview: "Resumen de indexación",
-                    pages: "Seguimiento de URLs",
-                    changes: "Historial de cambios",
-                    settings: "Configuración",
-                  }[tab]
-                }
+                {tab === "settings"
+                  ? "Configuración"
+                  : !site
+                    ? "Elige una propiedad"
+                    : showImport
+                      ? "Añade tus primeras URLs"
+                      : {
+                          overview: "Resumen de indexación",
+                          pages: "Seguimiento de URLs",
+                          changes: "Historial de cambios",
+                        }[tab]}
               </h1>
+              {site && hasUrls && tab !== "settings" && (
+                <Badge variant={site.enabled ? "success-light" : "secondary"} radius="full">
+                  <span className="size-1.5 rounded-full bg-current" />
+                  {site.enabled ? "Revisión diaria" : "En pausa"}
+                </Badge>
+              )}
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
-              <GoogleMark />
-              Google Search Console
-              <span className="size-1 rounded-full bg-muted-foreground/60" />
-              {data.lastCheck ? "Última revisión " + date(data.lastCheck) : "Sin revisiones"}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground">
+              <span className="inline-flex items-center gap-2">
+                <GoogleMark />
+                Google Search Console
+              </span>
+              {hasUrls && tab !== "settings" && (
+                <>
+                  <span className="size-1 rounded-full bg-muted-foreground/60 max-sm:hidden" />
+                  <span role="status" className="max-sm:w-full">
+                    {action === "check"
+                      ? "Revisando URLs en Google…"
+                      : data.lastCheck
+                        ? "Última revisión " + date(data.lastCheck)
+                        : "Primera revisión pendiente"}
+                  </span>
+                </>
+              )}
             </div>
           </div>
-          {tab !== "settings" && (
-            <div className="flex flex-wrap items-center gap-2.5">
-              {!!site && (
-                <Button
-                  size="lg"
-                  variant="outline"
-                  disabled={busy || !total(data.counts)}
-                  onClick={() => inspect()}
-                >
-                  {busy ? <Spinner /> : <RefreshCw />}Revisar ahora
-                </Button>
-              )}
-              <Button size="lg" disabled={busy} onClick={add}>
+          {tab !== "settings" && hasUrls && (
+            <div className="flex flex-wrap items-center gap-2.5 max-sm:w-full">
+              <Button
+                size="lg"
+                variant="outline"
+                className="max-sm:flex-1"
+                disabled={busy}
+                onClick={() => inspect()}
+              >
+                {action === "check" ? <Spinner /> : <RefreshCw />}
+                {action === "check"
+                  ? "Revisando…"
+                  : data.counts.pending > 0
+                    ? "Revisar pendientes"
+                    : "Revisar ahora"}
+              </Button>
+              <Button size="lg" className="max-sm:flex-1" disabled={busy} onClick={add}>
                 <Plus />
-                {site ? "Añadir URLs" : "Añadir propiedad"}
+                Añadir URLs
               </Button>
             </div>
           )}
@@ -303,7 +427,7 @@ export function Dashboard({ initial, today }: { initial: Summary; today: string 
         {(problem || site?.lastError) && (
           <Alert variant="warning">
             <TriangleAlert />
-            <AlertTitle>Revisión pendiente</AlertTitle>
+            <AlertTitle>{problem ? "No se completó la operación" : "Revisión pendiente"}</AlertTitle>
             <AlertDescription>
               {problem || site?.lastError}
               <Button
@@ -312,7 +436,7 @@ export function Dashboard({ initial, today }: { initial: Summary; today: string 
                 onClick={() => (problem ? void perform(() => refresh()) : inspect())}
                 disabled={busy}
               >
-                Reintentar
+                {problem ? "Actualizar panel" : "Reintentar"}
               </Button>
             </AlertDescription>
           </Alert>
@@ -325,7 +449,7 @@ export function Dashboard({ initial, today }: { initial: Summary; today: string 
                 <CardDescription>Acceso de solo lectura a tus propiedades.</CardDescription>
               </CardHeader>
               <CardContent className="flex flex-wrap gap-2">
-                <Button onClick={() => setModal("connect")}>
+                <Button disabled={busy} onClick={connect}>
                   <GoogleMark />
                   Volver a autorizar
                 </Button>
@@ -335,7 +459,9 @@ export function Dashboard({ initial, today }: { initial: Summary; today: string 
                   action="Desconectar"
                   onConfirm={() => end("disconnect")}
                 >
-                  <Button variant="outline">Desconectar</Button>
+                  <Button variant="outline" disabled={busy}>
+                    Desconectar
+                  </Button>
                 </Confirm>
               </CardContent>
             </Card>
@@ -343,13 +469,13 @@ export function Dashboard({ initial, today }: { initial: Summary; today: string 
               <CardHeader>
                 <CardTitle>Revisión automática</CardTitle>
                 <CardDescription>
-                  {site ? site.property : "Añade una propiedad para empezar."}
+                  {site ? siteName(site.property) : "Añade una propiedad para empezar."}
                 </CardDescription>
               </CardHeader>
               <CardContent className="grid gap-3">
                 <p>
-                  Vercel ejecuta la revisión diaria en producción. En local, inicia el proceso con{" "}
-                  <code>pnpm monitor</code>.
+                  En Vercel, la revisión diaria está programada para las 07:00 de Ecuador continental. En
+                  local, deja <code>pnpm monitor</code> en ejecución para revisar las URLs pendientes del día.
                 </p>
                 {site && (
                   <div className="flex flex-wrap items-center gap-2">
@@ -370,7 +496,7 @@ export function Dashboard({ initial, today }: { initial: Summary; today: string 
                       {site.enabled ? "Pausar" : "Reanudar"}
                     </Button>
                     <span className="text-xs text-muted-foreground">
-                      {num(data.used)} de 2.000 consultas en 24 h
+                      {num(data.used)} de {num(googleLimits.perDay)} consultas en 24 h
                     </span>
                   </div>
                 )}
@@ -382,14 +508,14 @@ export function Dashboard({ initial, today }: { initial: Summary; today: string 
               </CardHeader>
               <CardContent className="grid gap-3 leading-relaxed text-muted-foreground">
                 <p>
-                  Elige una propiedad, añade URLs individuales o un sitemap y pulsa «Revisar ahora». La API
-                  devuelve la última versión conocida por Google. El rastreo y la revisión pueden tener fechas
-                  distintas.
+                  Importa un sitemap o elige las páginas con impresiones en Google. Las impresiones indican
+                  que la página apareció en búsquedas durante el período. La inspección muestra la última
+                  versión que conoce Google.
                 </p>
                 <p>
-                  La cobertura divide las URLs indexadas entre el total de URLs monitoreadas. «Por revisar»
-                  agrupa las páginas pendientes y las que Google todavía no ha clasificado. Los indicadores
-                  comparan el estado actual con el primer registro del período elegido.
+                  La cobertura divide las URLs indexadas entre todas las que monitoreas. Las pendientes aún no
+                  se han revisado con éxito. En las que figuran sin veredicto, Google no confirmó el estado.
+                  La gráfica de evolución aparece a partir del segundo día con datos.
                 </p>
                 <p>
                   Abre una URL para ver sus motivos, canónicas y revisiones. En «Cambios» verás las entradas y
@@ -399,12 +525,27 @@ export function Dashboard({ initial, today }: { initial: Summary; today: string 
             </Card>
           </div>
         ) : !site ? (
-          <Card>
-            <CardContent className="flex flex-col items-center gap-4 py-12 text-center">
-              <Globe2 className="size-9 text-primary" />
-              <p className="text-lg font-medium">Elige tu primera propiedad de Google</p>
-              <p className="text-muted-foreground">Luego podrás añadir las URLs que quieres monitorear.</p>
-              <Button onClick={add}>Elegir propiedad</Button>
+          <Card className="w-full max-w-2xl">
+            <CardHeader>
+              <CardTitle>Tus propiedades de Google</CardTitle>
+              <CardDescription>
+                Selecciona el sitio que quieres monitorear. Después podrás elegir sus URLs.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <PropertyList {...propertyProps} />
+            </CardContent>
+          </Card>
+        ) : showImport ? (
+          <Card className="w-full max-w-3xl">
+            <CardHeader>
+              <CardTitle className="wrap-anywhere">{siteName(site.property)}</CardTitle>
+              <CardDescription>
+                Elige un sitemap, consulta páginas con impresiones en Google o añade tus propias URLs.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Importer key={site.id} first site={site} submit={submit} connect={connect} />
             </CardContent>
           </Card>
         ) : tab === "changes" ? (
@@ -412,10 +553,13 @@ export function Dashboard({ initial, today }: { initial: Summary; today: string 
         ) : (
           <>
             {tab === "overview" && (
-              <Overview summary={data} today={today} onFilter={(s) => show("pages", s)} />
+              <Overview summary={data} today={today} onFilter={(s, reason) => show("pages", s, reason)} />
             )}
             <Urls
-              key={site.id + tab + filter}
+              key={site.id + tab + filter + coverage}
+              initialPages={data === initial ? initialPages : undefined}
+              initialCoverage={coverage}
+              busy={busy}
               initialFilter={filter}
               summary={data}
               openPage={setModal}
@@ -427,29 +571,12 @@ export function Dashboard({ initial, today }: { initial: Summary; today: string 
       <Dialog
         open={modal !== null}
         onOpenChange={(open) => {
-          if (!open) setModal(null)
+          if (!open && action !== "select" && action !== "import") setModal(null)
         }}
       >
-        {modal === "connect" && <Connect />}
-        {modal === "property" && (
-          <Properties
-            onAdded={async (id) => {
-              await refresh(id)
-              setModal("add")
-              show("overview")
-            }}
-          />
-        )}
-        {modal === "add" && site && (
-          <AddUrls
-            site={site}
-            done={async () => {
-              await refresh()
-              setModal(null)
-              show("pages")
-            }}
-          />
-        )}
+        {modal === "connect" && <Connect siteId={site?.id} />}
+        {modal === "property" && <Properties {...propertyProps} />}
+        {modal === "add" && site && <AddUrls site={site} submit={submit} connect={connect} />}
         {typeof modal === "number" && site && (
           <Details
             id={modal}

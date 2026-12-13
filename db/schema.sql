@@ -150,3 +150,6 @@ CREATE TABLE IF NOT EXISTS crawl_events (
 );
 CREATE INDEX IF NOT EXISTS crawl_events_minute ON crawl_events(minute);
 CREATE INDEX IF NOT EXISTS pages_crawl_url ON pages(url);
+
+ALTER TABLE pages ADD COLUMN IF NOT EXISTS priority_at timestamptz;
+CREATE INDEX IF NOT EXISTS pages_priorities ON pages(site_id, priority_at) WHERE priority_at IS NOT NULL;

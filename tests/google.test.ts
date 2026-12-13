@@ -115,7 +115,14 @@ test("rechaza clientes incompletos, retornos inseguros, estados ambiguos y conse
 
 test("un canje incompleto o con otro permiso falla sin exponer la respuesta", async () => {
   const { open, replies } = fixture()
-  for (const patch of [{ scope: "other" }, { refresh_token: "" }, { access_token: "" }, { expires_in: -1 }]) {
+  for (const patch of [
+    { scope: undefined },
+    { scope: "other" },
+    { scope: scope + " https://www.googleapis.com/auth/webmasters" },
+    { refresh_token: "" },
+    { access_token: "" },
+    { expires_in: -1 },
+  ]) {
     const { callback, context } = authorize(open())
     replies.push(Response.json({ ...tokens, ...patch }))
     await assert.rejects(open().finish(callback, context, owner), failure("auth"))
@@ -176,6 +183,130 @@ test("filtra propiedades y conserva el resultado de indexación en español", as
   await assert.rejects(google.inspect(site, url), failure("temporary"))
 })
 
+const property = "sc-domain:example.org"
+const range = { startDate: "2026-01-01", endDate: "2026-01-31" }
+
+test("descubre los sitemaps HTTPS de la propiedad en una consulta y elimina duplicados", async () => {
+  const { google, calls, replies } = fixture()
+  const index = "https://example.org/index.xml"
+  const child = "https://blog.example.org/posts.xml?lang=es"
+  replies.push(
+    Response.json(tokens),
+    Response.json({
+      sitemap: [
+        { path: index, isSitemapsIndex: true },
+        { path: "https://EXAMPLE.org:443/index.xml#top" },
+        { path: child },
+        { path: "http://example.org/old.xml" },
+        { path: "https://example.org:8443/private.xml" },
+        { path: "https://example.org.bad.test/index.xml" },
+        { path: "https://user@example.org/list.xml" },
+        { path: "/other.xml" },
+        { path: 1 },
+        null,
+      ],
+    }),
+  )
+  assert.deepEqual(await google.listSitemaps(property), [index, child])
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].method, "GET")
+  assert.equal(
+    calls[1].url,
+    "https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.org/sitemaps",
+  )
+  assert.equal(calls[1].headers.get("authorization"), "Bearer private-access")
+  assert.equal(calls[1].body, null)
+})
+
+test("consulta datos finales por página, conserva las fechas y admite impresiones sin clics", async () => {
+  const { google, calls, replies } = fixture()
+  const prefix = "https://example.org/blog/"
+  const article = prefix + "noticias?id=1"
+  const row = { keys: [article], clicks: 3, impressions: 27 }
+  replies.push(
+    Response.json(tokens),
+    Response.json({
+      rows: [
+        row,
+        { ...row, keys: [article + "#section"], clicks: 1 },
+        { ...row, keys: [prefix], clicks: 0 },
+        { ...row, keys: [prefix + "sin-vistas"], impressions: 0 },
+        { ...row, keys: [prefix + "error"], impressions: "27" },
+        { ...row, keys: [prefix + "otro"], clicks: -1 },
+        { ...row, keys: [prefix + "../fuera"] },
+        { ...row, keys: ["javascript:alert(1)"] },
+        { ...row, keys: [] },
+        null,
+      ],
+    }),
+  )
+  assert.deepEqual(await google.topPages(prefix, range), [
+    { url: article, clicks: 3, impressions: 27 },
+    { url: prefix, clicks: 0, impressions: 27 },
+  ])
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].method, "POST")
+  assert.equal(
+    calls[1].url,
+    "https://www.googleapis.com/webmasters/v3/sites/https%3A%2F%2Fexample.org%2Fblog%2F/searchAnalytics/query",
+  )
+  assert.equal(calls[1].headers.get("content-type"), "application/json")
+  assert.deepEqual(await calls[1].json(), {
+    ...range,
+    dimensions: ["page"],
+    rowLimit: 100,
+    dataState: "final",
+  })
+})
+
+test("limita a 100 las páginas con impresiones sin paginar y permite un solo día", async () => {
+  const { google, calls, replies } = fixture()
+  const rows = Array.from({ length: 101 }, (_, i) => ({
+    keys: ["http://example.org/" + i],
+    clicks: 0,
+    impressions: 1,
+  }))
+  replies.push(Response.json(tokens), Response.json({ rows }))
+  const pages = await google.topPages(property, { startDate: range.endDate, endDate: range.endDate })
+  assert.equal(pages.length, 100)
+  assert.equal(pages[99].url, "http://example.org/99")
+  assert.equal(calls.length, 2)
+})
+
+test("distingue respuestas vacías, fallos de Google y formatos inesperados al descubrir URLs", async () => {
+  const { google, calls, replies } = fixture()
+  replies.push(
+    Response.json(tokens),
+    Response.json({}),
+    Response.json({ responseAggregationType: "byPage" }),
+    Response.json({ sitemap: {} }),
+    Response.json({ rows: "private-error" }),
+    new Response("private-error", { status: 403 }),
+    new Response("private-error", { status: 429 }),
+  )
+  assert.deepEqual(await Promise.all([google.listSitemaps(property), google.topPages(property, range)]), [
+    [],
+    [],
+  ])
+  await assert.rejects(google.listSitemaps(property), failure("temporary"))
+  await assert.rejects(google.topPages(property, range), failure("temporary"))
+  await assert.rejects(google.listSitemaps(property), failure("permission"))
+  await assert.rejects(google.topPages(property, range), failure("quota"))
+  assert.equal(calls.length, 7)
+})
+
+test("evita solicitudes de descubrimiento sin autorización, canceladas o con parámetros inválidos", async () => {
+  const { google, open, calls } = fixture()
+  await assert.rejects(open().listSitemaps(property), failure("auth"))
+  await assert.rejects(google.listSitemaps(".."), failure("invalid"))
+  await assert.rejects(google.topPages(property, { ...range, endDate: "2026-02-30" }), failure("invalid"))
+  await assert.rejects(google.topPages(property, { ...range, endDate: "2025-12-31" }), failure("invalid"))
+  const cancelled = AbortSignal.abort("private-reason")
+  await assert.rejects(google.listSitemaps(property, cancelled), failure("temporary"))
+  await assert.rejects(google.topPages(property, range, cancelled), failure("temporary"))
+  assert.equal(calls.length, 0)
+})
+
 test("comparte la renovación entre consultas y reintenta un 401 una sola vez", async () => {
   const { google, calls, replies } = fixture()
   replies.push(
@@ -225,4 +356,28 @@ test("los errores de Google y red se clasifican sin filtrar la respuesta", async
   replies.push(new Error("private-network"), new Response("private-html"))
   await assert.rejects(google.listSites(), failure("temporary"))
   await assert.rejects(google.listSites(), failure("temporary"))
+})
+
+test("la inspección valida la propiedad antes de usar el token y elimina fragmentos", async () => {
+  const { google, calls, replies } = fixture()
+  const prefix = "https://example.org/blog/"
+  for (const [site, page] of [
+    [property, "https://example.org.other.test/"],
+    [property, "/incompleta"],
+    [prefix, "https://example.org/otra/"],
+    [prefix.slice(0, -1), prefix],
+    ["..", prefix],
+  ])
+    await assert.rejects(google.inspect(site, page), failure("invalid"))
+  assert.equal(calls.length, 0)
+  replies.push(
+    Response.json({ ...tokens, scope: undefined }),
+    Response.json({ inspectionResult: { indexStatusResult: { verdict: "PASS" } } }),
+  )
+  await google.inspect(prefix, prefix + "post?lang=es#titulo")
+  assert.deepEqual(await calls[1].json(), {
+    siteUrl: prefix,
+    inspectionUrl: prefix + "post?lang=es",
+    languageCode: "es",
+  })
 })

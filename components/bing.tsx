@@ -1,12 +1,11 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { ExternalLink, Link2, RefreshCw, Unlink } from "lucide-react"
 import { toast } from "sonner"
 import { Badge } from "@/components/reui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
 import { date, errorText, num, post } from "@/lib/client"
@@ -45,16 +44,15 @@ type SettingsProps = {
 }
 
 export function BingSettings({ summary, busy, perform, refresh }: SettingsProps) {
-  const { connected, site } = summary.bing
+  const { configured, site } = summary.bing
   const siteId = summary.site?.id
-  const key = useRef<HTMLInputElement>(null)
   const [properties, setProperties] = useState<BingChoice[]>()
   const [selected, setSelected] = useState("")
   const [error, setError] = useState("")
   const choice = properties?.find((item) => item.property === selected) ?? properties?.[0]
   const property = choice?.property
   useEffect(() => {
-    if (!connected || site || !siteId || properties || error) return
+    if (!configured || site || !siteId || properties || error) return
     const controller = new AbortController()
     post<{ properties: BingChoice[] }>("bing-properties", { siteId }, controller.signal)
       .then((result) => {
@@ -64,35 +62,22 @@ export function BingSettings({ summary, busy, perform, refresh }: SettingsProps)
         if (!controller.signal.aborted) setError(errorText(reason))
       })
     return () => controller.abort()
-  }, [connected, site, siteId, properties, error])
+  }, [configured, site, siteId, properties, error])
 
   function reset() {
     setError("")
     setSelected("")
     setProperties(undefined)
   }
-  function connect() {
-    void perform(async () => {
-      const apiKey = key.current?.value.trim()
-      if (!apiKey) throw new Error("Introduce la clave API de Bing Webmaster Tools.")
-      const result = await post<{ properties: BingChoice[] }>("bing-connect", { siteId, apiKey })
-      if (key.current) key.current.value = ""
-      setProperties(result.properties)
-      await refresh()
-      toast.success("Bing conectado")
-    })
-  }
-  function change(action: "bing-link" | "bing-unlink" | "bing-disconnect") {
+  function change(action: "bing-link" | "bing-unlink") {
     void perform(async () => {
       await post(action, { siteId, property: action === "bing-link" ? property : undefined })
       await refresh()
       reset()
       toast.success(
-        {
-          "bing-link": "Propiedad vinculada. Ya puedes revisar Bing desde el resumen.",
-          "bing-unlink": "Propiedad desvinculada de Bing",
-          "bing-disconnect": "Bing desconectado",
-        }[action],
+        action === "bing-link"
+          ? "Propiedad vinculada. Ya puedes revisar Bing desde el resumen."
+          : "Propiedad desvinculada de Bing",
       )
     })
   }
@@ -102,8 +87,8 @@ export function BingSettings({ summary, busy, perform, refresh }: SettingsProps)
       <CardHeader>
         <CardTitle className="flex flex-wrap items-center gap-2">
           <MicrosoftMark /> Microsoft Bing
-          <Badge radius="full" variant={connected ? "success-light" : "secondary"}>
-            {connected ? "Conectado" : "Sin conectar"}
+          <Badge radius="full" variant={configured ? "success-light" : "secondary"}>
+            {configured ? "Clave configurada" : "Falta la clave"}
           </Badge>
         </CardTitle>
         <CardDescription>
@@ -113,46 +98,18 @@ export function BingSettings({ summary, busy, perform, refresh }: SettingsProps)
       <CardContent className="grid min-w-0 gap-4">
         {!siteId ? (
           <p>Elige primero una propiedad de Google en el resumen.</p>
-        ) : !connected ? (
-          <div className="grid items-start gap-4 lg:grid-cols-2 lg:gap-8">
-            <div className="grid gap-1.5 leading-relaxed text-muted-foreground">
-              <p>
-                Verifica tu sitio en <ToolsLink /> o impórtalo desde Search Console.
-              </p>
-              <p>
-                Abre <strong>Configuración → Acceso a API → Clave API</strong>. Copia la clave de tu cuenta y
-                pégala aquí.
-              </p>
-            </div>
-            <form
-              className="grid min-w-0 gap-2"
-              onSubmit={(event) => {
-                event.preventDefault()
-                connect()
-              }}
-            >
-              <label htmlFor="bing-key" className="font-medium">
-                Clave API de Bing
-              </label>
-              <div className="flex gap-2 max-sm:flex-col">
-                <Input
-                  ref={key}
-                  id="bing-key"
-                  type="password"
-                  autoComplete="off"
-                  maxLength={512}
-                  required
-                  disabled={busy}
-                  placeholder="Pega tu clave API"
-                />
-                <Button type="submit" disabled={busy}>
-                  Conectar Bing
-                </Button>
-              </div>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                La clave se guarda cifrada en el servidor. Indexa solo hace consultas de lectura.
-              </p>
-            </form>
+        ) : !configured ? (
+          <div className="grid gap-2 leading-relaxed text-muted-foreground">
+            <p>
+              Obtén tu clave en <ToolsLink /> desde <strong>Settings → API access → API Key</strong>.
+            </p>
+            <p>
+              Define <code className="break-all">BING_WEBMASTER_API_KEY</code> en <code>.env.local</code> o en
+              las variables privadas del servidor. Reinicia Indexa y el monitor para activar el cambio.
+            </p>
+            {site && (
+              <p>Las revisiones de Bing están en pausa. Se conserva el historial de {site.property}.</p>
+            )}
           </div>
         ) : site ? (
           <div className="grid gap-1">
@@ -163,15 +120,15 @@ export function BingSettings({ summary, busy, perform, refresh }: SettingsProps)
             </span>
             <span className="text-xs text-muted-foreground">
               {num(site.used)} de {num(bingLimits.perDay)} inspecciones en 24 h · Límite local de{" "}
-              {num(bingLimits.perMinute)} por minuto
+              {num(bingLimits.perMinute)} por minuto entre todos los sitios
             </span>
           </div>
         ) : (
           <div className="grid min-w-0 gap-3">
             <p>
               Elige el sitio verificado de Bing para{" "}
-              <strong className="wrap-anywhere">{siteName(summary.site!.property)}</strong>. Solo se
-              consultarán las URLs que coincidan con su prefijo.
+              <strong className="wrap-anywhere">{siteName(summary.site!.property)}</strong>. El recuento
+              incluye la variante con www de las propiedades raíz.
             </p>
             {error ? (
               <p role="alert" className="text-destructive-foreground">
@@ -222,7 +179,7 @@ export function BingSettings({ summary, busy, perform, refresh }: SettingsProps)
             )}
           </div>
         )}
-        {connected && (
+        {(configured || site) && (
           <div className="flex flex-wrap gap-2">
             {site ? (
               <Confirm
@@ -244,16 +201,6 @@ export function BingSettings({ summary, busy, perform, refresh }: SettingsProps)
                 </Button>
               )
             )}
-            <Confirm
-              title="¿Desconectar Bing?"
-              description="Se borrará la clave guardada y se detendrán las revisiones de Bing en todas tus propiedades. Se conservan los historiales y la conexión de Google."
-              action="Desconectar Bing"
-              onConfirm={() => change("bing-disconnect")}
-            >
-              <Button disabled={busy} variant="outline">
-                Desconectar Bing
-              </Button>
-            </Confirm>
           </div>
         )}
       </CardContent>
@@ -270,7 +217,7 @@ type OverviewProps = {
 }
 
 export function BingOverview({ summary, busy, checking, inspect, configure }: OverviewProps) {
-  const { site, connected } = summary.bing
+  const { site, configured } = summary.bing
   if (!site)
     return (
       <Card size="sm">
@@ -281,13 +228,15 @@ export function BingOverview({ summary, busy, checking, inspect, configure }: Ov
             Compara el rastreo y la posición de tus URLs en Bing.
           </span>
           <Button size="sm" variant="outline" className="ml-auto" onClick={configure} disabled={busy}>
-            {connected ? "Vincular Bing" : "Conectar Bing"}
+            {configured ? "Vincular Bing" : "Configurar Bing"}
           </Button>
         </CardContent>
       </Card>
     )
   const excluded = total(summary.counts) - site.eligible
-  const warning = site.lastError || site.statsError
+  const warning = configured
+    ? site.lastError || site.statsError
+    : "Las revisiones de Bing están en pausa. Falta la clave en el servidor."
   return (
     <Card>
       <CardContent className="grid gap-4">
@@ -299,10 +248,16 @@ export function BingOverview({ summary, busy, checking, inspect, configure }: Ov
             </CardTitle>
             <span className="text-xs wrap-anywhere text-muted-foreground">
               {site.property} ·{" "}
-              {site.lastCheck ? "Revisión del " + date(site.lastCheck) : "Primera revisión pendiente"}
+              {checking
+                ? "Hasta " +
+                  num(bingLimits.perMinute) +
+                  " URL por minuto. La revisión puede tardar unos minutos."
+                : site.lastCheck
+                  ? "Revisión del " + date(site.lastCheck)
+                  : "Primera revisión pendiente"}
             </span>
           </div>
-          <Button variant="outline" disabled={busy} onClick={inspect}>
+          <Button variant="outline" disabled={busy || !configured} onClick={inspect}>
             {checking ? <Spinner /> : <RefreshCw />}
             {checking ? "Revisando Bing…" : "Revisar en Bing"}
           </Button>
@@ -314,7 +269,11 @@ export function BingOverview({ summary, busy, checking, inspect, configure }: Ov
               {site.index ? num(site.index.inIndex) : "—"}
             </strong>
             <span className="text-xs text-muted-foreground">
-              Sitio completo{site.index ? " · " + date(site.index.date + "T12:00:00Z", false) : ""}
+              {site.index
+                ? "Sitio completo · " + date(site.index.date + "T12:00:00Z", false)
+                : site.lastCheck
+                  ? "Bing aún no ofrece este informe"
+                  : "Sitio completo"}
             </span>
           </div>
           <div className="grid gap-0.5">
@@ -324,7 +283,10 @@ export function BingOverview({ summary, busy, checking, inspect, configure }: Ov
               <span className="text-base font-normal text-muted-foreground">de {num(site.eligible)}</span>
             </strong>
             <span className="text-xs text-muted-foreground">
-              {num(site.pending)} pendientes{site.errors > 0 ? " · " + num(site.errors) + " con error" : ""}
+              {num(site.pending)} pendientes
+              {site.discovered > 0 ? " · " + num(site.discovered) + " solo descubiertas" : ""}
+              {site.noData > 0 ? " · " + num(site.noData) + " sin datos" : ""}
+              {site.errors > 0 ? " · " + num(site.errors) + " con error" : ""}
               {excluded > 0 ? " · " + num(excluded) + " fuera del prefijo" : ""}
             </span>
           </div>

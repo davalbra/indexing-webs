@@ -444,7 +444,9 @@ export function Details({
             {info.page.coverage}
           </div>
           {info.page.error && <Problem message={info.page.error} />}
-          {summary.bing.site && <BingDetails info={info} busy={busy} check={checkBing} />}
+          {summary.bing.site && (
+            <BingDetails info={info} busy={busy || !summary.bing.configured} check={checkBing} />
+          )}
           {summary.bing.site ? (
             <details className="grid min-w-0 gap-2">
               <summary className="cursor-pointer font-semibold">Detalles técnicos de Google</summary>

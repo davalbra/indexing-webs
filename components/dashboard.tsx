@@ -47,7 +47,9 @@ import {
   type Summary,
 } from "@/shared/model"
 import { GoogleMark } from "./google-mark"
-import { BingOverview, BingSettings } from "./bing"
+import { BingOverview } from "./bing"
+import { EngineSettings } from "./engine-settings"
+import { YandexOverview } from "./yandex"
 import { Overview } from "./overview"
 import { State, Urls } from "./urls"
 import { Importer, type ImportProps } from "./importer"
@@ -117,12 +119,15 @@ export function Dashboard({
   const [modal, setModal] = useState<Modal>(null)
   const [filter, setFilter] = useState<PageQuery["status"]>("all")
   const [coverage, setCoverage] = useState<string>()
-  const [action, setAction] = useState<"select" | "import" | "check" | "bing" | "save" | null>(null)
+  const [action, setAction] = useState<"select" | "import" | "check" | "bing" | "yandex" | "save" | null>(
+    null,
+  )
   const busy = !!action
   const [problem, setProblem] = useState("")
   const { theme, setTheme } = useTheme()
   const { site, changes } = data
   const hasUrls = total(data.counts) > 0
+  const comparing = !!(data.bing.site || data.yandex.site)
   const showImport = !!site && !hasUrls && tab !== "settings"
   const connect = () => setModal("connect")
 
@@ -145,6 +150,10 @@ export function Dashboard({
     window.scrollTo(0, 0)
   }
   const add = () => setModal(site ? "add" : "property")
+  function configure(engine: "bing" | "yandex") {
+    show("settings")
+    window.requestAnimationFrame(() => document.getElementById(engine + "-settings")?.scrollIntoView())
+  }
   async function refresh(id = site?.id) {
     const next = await post<Summary>("summary", { siteId: id })
     setData(next)
@@ -183,10 +192,14 @@ export function Dashboard({
   }
   const propertyProps = { sites: data.sites, select, connect, disabled: busy }
 
-  async function runInspection(pageId?: number, firstBatch = false, motor: "google" | "bing" = "google") {
+  async function runInspection(
+    pageId?: number,
+    firstBatch = false,
+    motor: "google" | "bing" | "yandex" = "google",
+  ) {
     if (!site) return
     const bing = motor === "bing"
-    setAction(bing ? "bing" : "check")
+    setAction(motor === "google" ? "check" : motor)
     const controller = new AbortController()
     async function progress() {
       try {
@@ -201,12 +214,15 @@ export function Dashboard({
     try {
       const pending = bing ? (data.bing.site?.pending ?? 0) : data.counts.pending
       const pendingOnly = !pageId && (firstBatch || pending > 0)
-      const r = await post<Report>(bing ? "bing-inspect" : "inspect", {
-        siteId: site.id,
-        pageId,
-        pendingOnly,
-        firstBatch,
-      })
+      const r =
+        motor === "yandex"
+          ? await post<Report>("yandex-inspect", { siteId: site.id })
+          : await post<Report>(bing ? "bing-inspect" : "inspect", {
+              siteId: site.id,
+              pageId,
+              pendingOnly,
+              firstBatch,
+            })
       const text = [
         num(r.checked) + (r.checked === 1 ? " revisada" : " revisadas"),
         !bing && num(r.changes) + (r.changes === 1 ? " cambio" : " cambios"),
@@ -217,10 +233,19 @@ export function Dashboard({
         .join(" · ")
       if (r.message || r.errors) toast.warning(r.message || "Revisión con errores", { description: text })
       else
-        toast.success(bing ? "Bing actualizado" : r.remaining ? "Lote revisado" : "Revisión completada", {
-          description: text,
-        })
-      if (r.reconnect && !bing) connect()
+        toast.success(
+          motor === "yandex"
+            ? "Yandex actualizado"
+            : bing
+              ? "Bing actualizado"
+              : r.remaining
+                ? "Lote revisado"
+                : "Revisión completada",
+          {
+            description: text,
+          },
+        )
+      if (r.reconnect && motor === "google") connect()
     } finally {
       controller.abort()
       window.clearTimeout(timer)
@@ -430,10 +455,10 @@ export function Dashboard({
                 {action === "check"
                   ? "Revisando…"
                   : data.counts.pending > 0
-                    ? data.bing.site
+                    ? comparing
                       ? "Pendientes en Google"
                       : "Revisar pendientes"
-                    : data.bing.site
+                    : comparing
                       ? "Revisar en Google"
                       : "Revisar ahora"}
               </Button>
@@ -522,7 +547,16 @@ export function Dashboard({
                 )}
               </CardContent>
             </Card>
-            <BingSettings key={site?.id} summary={data} busy={busy} perform={perform} refresh={refresh} />
+            {(["bing", "yandex"] as const).map((engine) => (
+              <EngineSettings
+                key={engine + site?.id}
+                engine={engine}
+                summary={data}
+                busy={busy}
+                perform={perform}
+                refresh={refresh}
+              />
+            ))}
             <Card className="md:col-span-2">
               <CardHeader>
                 <CardTitle>Cómo leer el monitor</CardTitle>
@@ -540,7 +574,7 @@ export function Dashboard({
                 </p>
                 <p>
                   Abre una URL para ver sus motivos, canónicas y revisiones. En «Cambios» verás las entradas y
-                  salidas del índice. Las fechas corresponden a la hora de Ecuador continental.
+                  salidas del índice de Google. Las fechas corresponden a la hora de Ecuador continental.
                 </p>
               </CardContent>
             </Card>
@@ -581,7 +615,14 @@ export function Dashboard({
                   busy={busy}
                   checking={action === "bing"}
                   inspect={() => inspectBing()}
-                  configure={() => show("settings")}
+                  configure={() => configure("bing")}
+                />
+                <YandexOverview
+                  summary={data}
+                  busy={busy}
+                  checking={action === "yandex"}
+                  inspect={() => void perform(() => runInspection(undefined, false, "yandex"))}
+                  configure={() => configure("yandex")}
                 />
               </>
             )}

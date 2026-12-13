@@ -29,6 +29,8 @@ export type BingSite = {
   eligible: number
   pending: number
   crawled: number
+  discovered: number
+  noData: number
   errors: number
   used: number
   lastCheck: string | null
@@ -70,7 +72,7 @@ export type History = {
 export type Summary = {
   sites: Site[]
   site: Site | null
-  bing: { connected: boolean; site: BingSite | null }
+  bing: { configured: boolean; site: BingSite | null }
   counts: Counts
   exclusions: { coverage: string; count: number }[]
   errors: number
@@ -104,8 +106,8 @@ export type ImportKind = "manual" | "sitemap" | "xml"
 export type Preview = { urls: string[]; available: number; duplicates: number; rejected: number }
 export type ImportResult = { added: number; duplicates: number; rejected: number }
 export const googleLimits = { perMinute: 600, perDay: 2_000 } as const
-// Presupuesto propio de Indexa para las inspecciones por propiedad de Bing.
-export const bingLimits = { perMinute: 60, perDay: 1_000 } as const
+// Bing comparte el límite por minuto de la cuenta. El diario se aplica por propiedad.
+export const bingLimits = { perMinute: 10, perDay: 1_000, batchSize: 2 } as const
 export const firstBatchSize = 50
 export const maxRequestBytes = 4_000_000
 export type Report = {

@@ -4,7 +4,7 @@ import type { Inspection, Status } from "../shared/model.ts"
 // y mensajes seguros para el panel, nunca errores sin filtrar del proveedor.
 export type InspectionEngine = {
   provider: "google" | "bing"
-  limits: { perMinute: number; perDay: number }
+  limits: { perMinute: number; perDay: number; batchSize?: number }
   inspect(
     property: string,
     url: string,

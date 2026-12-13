@@ -601,7 +601,7 @@ export function Dashboard({
               />
             ))}
             <IndexNowSettings {...indexNowProps} />
-            <BraveSettings configured={data.braveConfigured} />
+            <BraveSettings access={data.brave} />
             <Card className="md:col-span-2">
               <CardHeader>
                 <CardTitle>Cómo leer el monitor</CardTitle>
@@ -675,7 +675,7 @@ export function Dashboard({
                     key={site.id}
                     site={site}
                     busy={busy}
-                    configured={data.braveConfigured}
+                    access={data.brave}
                     configure={() => configure("brave")}
                   />
                 </div>

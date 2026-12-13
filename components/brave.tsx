@@ -7,8 +7,8 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
-import { errorText, post } from "@/lib/client"
-import type { Site } from "@/shared/model"
+import { date, errorText, post } from "@/lib/client"
+import type { BraveAccess, Site } from "@/shared/model"
 
 type Results = { examined: number; matches: { url: string; position: number }[] }
 
@@ -101,9 +101,50 @@ function BraveSearch({ siteId, busy }: { siteId: number; busy: boolean }) {
   )
 }
 
-type OverviewProps = { site: Site; busy: boolean; configured: boolean; configure: () => void }
+// El servidor aplica el corte en cada petición. Este aviso también cambia
+// cuando el usuario deja el panel abierto durante todo el periodo.
+function useAccessState({ state, expiresAt }: BraveAccess) {
+  const [elapsed, setElapsed] = useState<string | null>(null)
+  useEffect(() => {
+    if (state !== "active" || !expiresAt) return
+    const end = Date.parse(expiresAt)
+    let timer: number
+    function schedule() {
+      // Un mes puede superar la duración máxima de un temporizador del navegador.
+      timer = window.setTimeout(
+        () => {
+          if (Date.now() >= end) setElapsed(expiresAt)
+          else schedule()
+        },
+        Math.min(86_400_000, Math.max(0, end - Date.now())),
+      )
+    }
+    schedule()
+    return () => window.clearTimeout(timer)
+  }, [expiresAt, state])
+  return state === "active" && expiresAt && elapsed === expiresAt ? "expired" : state
+}
 
-export function BraveOverview({ site, busy, configured, configure }: OverviewProps) {
+function AccessNotice({ state, expiresAt }: BraveAccess) {
+  if (state === "invalid")
+    return (
+      <p role="alert" className="text-warning-foreground">
+        Consultas bloqueadas. Revisa la fecha de corte de Brave en el servidor.
+      </p>
+    )
+  if (!expiresAt) return null
+  return (
+    <p className="text-xs text-muted-foreground">
+      {state === "expired" ? "Las consultas de Indexa terminaron el " : "Consultas de Indexa hasta el "}
+      <time dateTime={expiresAt}>{date(expiresAt)}</time> (Ecuador continental).
+    </p>
+  )
+}
+
+type OverviewProps = { site: Site; busy: boolean; access: BraveAccess; configure: () => void }
+
+export function BraveOverview({ site, busy, access, configure }: OverviewProps) {
+  const state = useAccessState(access)
   const domain = site.property.startsWith("sc-domain:")
     ? site.property.slice(10)
     : new URL(site.property).hostname
@@ -113,13 +154,13 @@ export function BraveOverview({ site, busy, configured, configure }: OverviewPro
         <CardTitle className="flex items-center gap-2">
           <Search className="size-4" /> Brave Search
         </CardTitle>
-        {configured ? (
+        <AccessNotice state={state} expiresAt={access.expiresAt} />
+        {state === "active" ? (
           <BraveSearch key={site.id} siteId={site.id} busy={busy} />
         ) : (
           <>
             <p className="wrap-anywhere text-muted-foreground">
-              Abre una búsqueda de <strong>site:{domain}</strong> en Brave o configura la API para consultar
-              posiciones desde el panel.
+              Abre una búsqueda pública de <strong>site:{domain}</strong> en Brave sin usar la API.
             </p>
             <div className="flex flex-wrap gap-2">
               <Button asChild size="sm" variant="outline">
@@ -142,14 +183,21 @@ export function BraveOverview({ site, busy, configured, configure }: OverviewPro
   )
 }
 
-export function BraveSettings({ configured }: { configured: boolean }) {
+export function BraveSettings({ access }: { access: BraveAccess }) {
+  const state = useAccessState(access)
+  const labels = {
+    active: "Clave configurada",
+    missing: "Falta la clave",
+    expired: "Periodo finalizado",
+    invalid: "Fecha inválida",
+  }
   return (
     <Card id="brave-settings" className="min-w-0 scroll-mt-6">
       <CardHeader>
         <CardTitle className="flex flex-wrap items-center gap-2">
           <Search className="size-4" /> Brave Search
-          <Badge radius="full" variant={configured ? "success-light" : "secondary"}>
-            {configured ? "Clave configurada" : "Falta la clave"}
+          <Badge radius="full" variant={state === "active" ? "success-light" : "secondary"}>
+            {labels[state]}
           </Badge>
         </CardTitle>
         <CardDescription>
@@ -158,19 +206,36 @@ export function BraveSettings({ configured }: { configured: boolean }) {
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-2 leading-relaxed text-muted-foreground">
-        <p>
-          Crea una clave del plan Search en{" "}
-          <a
-            className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
-            href="https://api-dashboard.search.brave.com/"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Brave Search API <ExternalLink className="size-3.5" />
-          </a>
-          . Guárdala como <code className="break-all">BRAVE_SEARCH_API_KEY</code> en <code>.env.local</code> o
-          en el entorno privado del servidor y reinicia Indexa.
-        </p>
+        <AccessNotice state={state} expiresAt={access.expiresAt} />
+        {state === "missing" ? (
+          <p>
+            Crea una clave del plan Search en{" "}
+            <a
+              className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+              href="https://api-dashboard.search.brave.com/"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Brave Search API <ExternalLink className="size-3.5" />
+            </a>
+            . Guárdala como <code className="break-all">BRAVE_SEARCH_API_KEY</code> en <code>.env.local</code>{" "}
+            o en el entorno privado del servidor y reinicia Indexa.
+          </p>
+        ) : (
+          <p>
+            Gestiona tu presupuesto en{" "}
+            <a
+              className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+              href="https://api-dashboard.search.brave.com/app/subscriptions/usage-limits"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Límites de Brave <ExternalLink className="size-3.5" />
+            </a>
+            . La fecha de corte solo detiene las consultas desde Indexa. Tu plan y tus claves se mantienen en
+            Brave.
+          </p>
+        )}
         <p>
           Indexa muestra las coincidencias solo en el resumen y no guarda los resultados. Para almacenarlos
           necesitas un plan de Brave con ese permiso.

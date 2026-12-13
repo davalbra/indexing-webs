@@ -74,8 +74,13 @@ export async function siteById(db: Pool, id: number) {
   return rows[0]
 }
 
+export async function listStoredSites(db: Pool) {
+  const { rows } = await db.query<Site>(`SELECT ${siteFields} FROM sites ORDER BY id`)
+  return rows
+}
+
 export async function summary(db: Pool, id?: number): Promise<Summary> {
-  const { rows: sites } = await db.query<Site>(`SELECT ${siteFields} FROM sites ORDER BY id`)
+  const sites = await listStoredSites(db)
   const site = sites.find((s) => s.id === id) ?? sites[0] ?? null
   const brave = braveAccess()
   const base = { sites, site, brave, braveConfigured: braveConfigured(brave), unreadAlerts: 0 }

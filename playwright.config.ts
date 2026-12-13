@@ -9,7 +9,7 @@ const webServer: PlaywrightTestConfig["webServer"] = [
     command: `node ${next} --port 3410`,
     url: baseURL,
     reuseExistingServer: false,
-    env: { APP_URL: "", DATABASE_URL: "", CRON_SECRET: "" },
+    env: { APP_URL: "", DATABASE_URL: "", CRON_SECRET: "", BING_WEBMASTER_API_KEY: "" },
   },
 ]
 
@@ -25,6 +25,7 @@ if (process.env.TEST_DATABASE_URL) {
     reuseExistingServer: false,
     env: {
       APP_URL: origin,
+      BING_WEBMASTER_API_KEY: "a".repeat(32),
       DATABASE_URL: db.href,
       ADMIN_EMAIL: "owner@example.org",
       GOOGLE_CLIENT_ID: "test-client",

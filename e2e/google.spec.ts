@@ -55,12 +55,10 @@ test("el retorno cancelado consume el estado y mantiene privadas las fuentes de 
     "sources",
     "preview",
     "inspect",
-    "bing-connect",
     "bing-properties",
     "bing-link",
     "bing-inspect",
     "bing-unlink",
-    "bing-disconnect",
   ]) {
     const response = await request.post("/api/" + action, { headers, data: { siteId: 1 } })
     expect(response.status()).toBe(401)
@@ -121,42 +119,54 @@ test("conecta Google, importa y revisa una página y conserva el historial al de
   expect((await db.query("SELECT status FROM inspections")).rows).toEqual([{ status: "indexed" }])
 })
 
-test("conecta, revisa y desconecta Bing sin alterar la revisión de Google", async ({ page, baseURL }) => {
+const bingKey = "a".repeat(32)
+
+async function bingResponse(page: Page, action: string) {
+  const response = await page.waitForResponse("**/api/bing-" + action)
+  expect(response.status()).toBe(200)
+  expect(await response.text()).not.toContain(bingKey)
+  expect(response.request().postData()).not.toContain(bingKey)
+  return response.request().postDataJSON()
+}
+
+test("vincula, revisa y desvincula Bing con la clave del servidor sin alterar Google", async ({
+  page,
+  baseURL,
+}) => {
   const button = (name: string) => page.getByRole("button", { name, exact: true })
   await openProperty(page, baseURL!)
   await button("Añadir y revisar (1)").click()
   await expect(page.getByText(/^Última revisión /)).toBeVisible()
-  await button("Configuración").click()
-
   const invalidKey = "b".repeat(32)
-  const rejected = await page.request.post("/api/bing-connect", {
-    headers: { origin: baseURL! },
-    data: { siteId: 1, apiKey: invalidKey },
-  })
-  expect(rejected.status()).toBeGreaterThanOrEqual(400)
-  expect(rejected.status()).toBeLessThan(500)
-  expect(await rejected.text()).not.toContain(invalidKey)
+  for (const action of ["bing-connect", "bing-disconnect"]) {
+    const rejected = await page.request.post("/api/" + action, {
+      headers: { origin: baseURL! },
+      data: { siteId: 1, apiKey: invalidKey },
+    })
+    expect(rejected.status()).toBe(404)
+    const body = await rejected.text()
+    expect(body).not.toContain(invalidKey)
+    expect(body).not.toContain(bingKey)
+  }
 
-  const apiKey = "a".repeat(32)
-  await page.getByLabel("Clave API de Bing").fill(apiKey)
-  const connect = page.waitForResponse("**/api/bing-connect")
-  await button("Conectar Bing").click()
-  const connected = await connect
-  expect(connected.status()).toBe(200)
-  expect(await connected.text()).not.toContain(apiKey)
+  const properties = bingResponse(page, "properties")
+  await button("Configuración").click()
+  expect(await properties).toEqual({ siteId: 1 })
+  await expect(page.getByLabel("Clave API de Bing")).toHaveCount(0)
+  await expect(button("Conectar Bing")).toHaveCount(0)
+  await expect(button("Desconectar Bing")).toHaveCount(0)
+  expect(await page.content()).not.toContain(bingKey)
   await expect(button("Vincular propiedad")).toBeEnabled()
   await expect(page.getByRole("combobox", { name: "Propiedad de Bing" })).toContainText(
     "https://example.org/ · 1 URL",
   )
-  const link = page.waitForResponse("**/api/bing-link")
+  const link = bingResponse(page, "link")
   await button("Vincular propiedad").click()
-  const linked = await link
-  expect(linked.status()).toBe(200)
-  expect(linked.request().postDataJSON()).toMatchObject({ property: "https://example.org/", siteId: 1 })
+  expect(await link).toEqual({ property: "https://example.org/", siteId: 1 })
   await button("Resumen").click()
-  const inspected = page.waitForResponse("**/api/bing-inspect")
+  const inspected = bingResponse(page, "inspect")
   await button("Revisar en Bing").click()
-  expect((await inspected).status()).toBe(200)
+  expect(await inspected).toMatchObject({ siteId: 1 })
   await expect(page.getByText("17", { exact: true })).toBeVisible()
   await page.setViewportSize({ width: 375, height: 795 })
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
@@ -171,9 +181,9 @@ test("conecta, revisa y desconecta Bing sin alterar la revisión de Google", asy
   await detail.click()
   const dialog = page.getByRole("dialog")
   await expect(dialog).toContainText(/posición media.*6[,.]5/is)
-  const review = page.waitForResponse("**/api/bing-inspect")
+  const review = bingResponse(page, "inspect")
   await dialog.getByRole("button", { name: "Revisar en Bing" }).click()
-  expect((await review).request().postDataJSON()).toMatchObject({ siteId: 1, pageId: 1 })
+  expect(await review).toMatchObject({ siteId: 1, pageId: 1 })
   await dialog.getByText("Historial de Bing").click()
   await expect(dialog.getByText("Rastreada", { exact: true })).toHaveCount(3)
   await dialog.getByText("Historial de Bing").click()
@@ -185,9 +195,11 @@ test("conecta, revisa y desconecta Bing sin alterar la revisión de Google", asy
   await expect(row).toContainText("Rastreada")
 
   await button("Configuración").click()
-  await button("Desconectar Bing").click()
-  await page.getByRole("alertdialog").getByRole("button", { name: "Desconectar Bing" }).click()
-  await expect(button("Conectar Bing")).toBeVisible()
+  await button("Desvincular propiedad").click()
+  const unlink = bingResponse(page, "unlink")
+  await page.getByRole("alertdialog").getByRole("button", { name: "Desvincular" }).click()
+  expect(await unlink).toEqual({ siteId: 1 })
+  await expect(button("Vincular propiedad")).toBeEnabled()
   await page.reload()
   await button("URLs").click()
   await expect(row).toContainText("Indexada")
@@ -212,7 +224,7 @@ test("el cron comparte el horario y conserva la cuota y el historial de cada mot
   }
   const headers = { authorization: "Bearer " + process.env.INDEXA_E2E_CRON }
   const property = "https://example.org/"
-  expect(await post("bing-connect", { apiKey: "a".repeat(32) })).toEqual({
+  expect(await post("bing-properties", {})).toEqual({
     properties: [{ property, eligible: 1, inUse: false }],
   })
   await post("bing-link", { property })
@@ -227,6 +239,7 @@ test("el cron comparte el horario y conserva la cuota y el historial de cada mot
   await run(1)
   await run(0)
   const summary = await post("summary", {})
+  expect(JSON.stringify(summary)).not.toContain(bingKey)
   expect(summary).toMatchObject({
     used: 1,
     counts: { indexed: 1 },

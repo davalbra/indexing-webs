@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
-import type { Pool } from "pg"
+import type { Pool, PoolClient } from "pg"
 import type { Report } from "../shared/model.ts"
 import type { InspectionEngine } from "./engine.ts"
 import { snapshot } from "./snapshot.ts"
@@ -34,7 +34,7 @@ const stores = {
     pages: "engine_pages",
     usage: "engine_usage_log",
     inspections: "engine_inspections",
-    scope: "s.engine = 'bing' AND s.linked AND EXISTS (SELECT 1 FROM engine_connections WHERE engine='bing')",
+    scope: "s.engine = 'bing' AND s.linked",
     enabled: "(SELECT enabled FROM sites WHERE id=s.site_id)",
     url: "(SELECT url FROM pages WHERE id = p.page_id)",
   },
@@ -60,14 +60,17 @@ async function reserve(
   limits: InspectionEngine["limits"],
   store: Store,
 ) {
-  const limit = Math.min(site.first ? 1 : 20, site.pending, attemptsLeft)
-  const { rows } = await pool.query<Reservation>(
-    `
+  const limit = Math.min(site.first ? 1 : (limits.batchSize ?? 20), site.pending, attemptsLeft)
+  const charge = (db: Pool | PoolClient) =>
+    db.query<Reservation>(
+      `
     WITH usage AS (
-      SELECT coalesce(sum(amount), 0)::int AS daily,
+      SELECT coalesce(sum(amount) FILTER (WHERE site_id=$1), 0)::int AS daily,
         coalesce(sum(amount) FILTER (WHERE attempted_at > now() - interval '1 minute'), 0)::int AS minute,
         min(attempted_at) FILTER (WHERE attempted_at > now() - interval '1 minute') AS oldest
-      FROM ${store.usage} WHERE site_id = $1 AND attempted_at > now() - interval '24 hours'
+      FROM ${store.usage}
+      WHERE (site_id=$1 AND attempted_at > now() - interval '24 hours')
+        ${store === stores.bing ? "OR (attempted_at > now() - interval '1 minute' AND site_id IN (SELECT id FROM engine_sites WHERE engine='bing'))" : ""}
     ), batch AS (
       SELECT id FROM ${store.pages} WHERE site_id = $1 AND id <= $5 AND ($2::int IS NULL OR id = $2)
         AND (NOT $6 OR status = 'pending') AND (attempted_at IS NULL OR attempted_at < $3)
@@ -85,18 +88,35 @@ async function reserve(
       (SELECT coalesce(json_agg(reserved ORDER BY id), '[]') FROM reserved) AS pages
     FROM usage
   `,
-    [
-      site.id,
-      opts.urlId,
-      site.cutoff,
-      limit,
-      site.last_id,
-      opts.pendingOnly ?? false,
-      limits.perDay,
-      limits.perMinute,
-    ],
-  )
-  return rows[0]
+      [
+        site.id,
+        opts.urlId,
+        site.cutoff,
+        limit,
+        site.last_id,
+        opts.pendingOnly ?? false,
+        limits.perDay,
+        limits.perMinute,
+      ],
+    )
+  if (store !== stores.bing) return (await charge(pool)).rows[0]
+
+  // Bing comparte la clave entre propiedades. Serializar solo la reserva
+  // del minuto, incluso si el panel y el cron arrancan al mismo tiempo.
+  const client = await pool.connect()
+  try {
+    await client.query(
+      "BEGIN; SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('indexa.bing'))",
+    )
+    const { rows } = await charge(client)
+    await client.query("COMMIT")
+    return rows[0]
+  } catch (error) {
+    await client.query("ROLLBACK")
+    throw error
+  } finally {
+    client.release()
+  }
 }
 
 // Un veredicto incierto no rompe la secuencia de estados definitivos.
@@ -199,9 +219,11 @@ export async function runChecks(pool: Pool, engine: InspectionEngine, opts: Opti
         if (daily >= limits.perDay)
           error = `Se alcanzó el límite de ${limits.perDay.toLocaleString("es-EC")} consultas en 24 horas para la propiedad.`
         else if (wait_ms) {
-          site.ready = Date.now() + wait_ms
-          if (automatic && site.ready < deadline) queue.push(site)
-          else error = `Se alcanzó el límite de ${limits.perMinute} consultas por minuto para la propiedad.`
+          const bing = store === stores.bing
+          site.ready = Date.now() + wait_ms + (bing ? 1500 : 0)
+          if ((automatic || (bing && !urlId)) && site.ready < deadline) queue.push(site)
+          else
+            error = `Se alcanzó el límite de ${limits.perMinute} consultas por minuto para la ${bing ? "cuenta de Bing" : "propiedad"}.`
         } else summary.remaining -= site.pending
         continue
       }

@@ -30,7 +30,7 @@ export function settings() {
   }
 }
 
-type Purpose = "oauth" | "session" | "google"
+type Purpose = "oauth" | "session" | "google" | "bing"
 
 function key(purpose: Purpose) {
   const config = settings()

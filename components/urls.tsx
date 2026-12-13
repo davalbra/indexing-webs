@@ -81,6 +81,26 @@ function BingResult({ page, compact = false }: { page: PageRow; compact?: boolea
   )
 }
 
+function YandexResult({ page, compact = false }: { page: PageRow; compact?: boolean }) {
+  const item = page.yandex
+  const result = item ? labels[item.status] : "Fuera del sitio"
+  return (
+    <div
+      className={compact ? "text-xs text-muted-foreground" : "flex items-center gap-1"}
+      title={item?.error || item?.detail?.coverageState}
+    >
+      {compact && "Yandex · "}
+      {item?.error && (
+        <TriangleAlert
+          className="mr-1 inline size-3.5 text-warning-foreground"
+          aria-label="Informe parcial de Yandex"
+        />
+      )}
+      {compact || !item ? result : <State status={item.status} />}
+    </div>
+  )
+}
+
 function PageUrl({ page }: { page: PageRow }) {
   const { props, table } = useDataGrid<PageRow>()
   const compact = !table.getColumn("coverage")?.getIsVisible()
@@ -111,11 +131,15 @@ function PageUrl({ page }: { page: PageRow }) {
       {table.getAllLeafColumns().some((c) => c.id === "bing" && !c.getIsVisible()) && (
         <BingResult page={page} compact />
       )}
+      {table.getAllLeafColumns().some((c) => c.id === "yandex" && !c.getIsVisible()) && (
+        <YandexResult page={page} compact />
+      )}
     </div>
   )
 }
 
-function pageColumns(compare: boolean) {
+function pageColumns(bing: boolean, yandex: boolean) {
+  const compare = bing || yandex
   const cols: ColumnDef<DataGridFeatures, PageRow>[] = [
     {
       accessorKey: "url",
@@ -157,7 +181,15 @@ function pageColumns(compare: boolean) {
     },
   ]
 
-  if (compare)
+  if (yandex)
+    cols.splice(2, 0, {
+      accessorKey: "yandex",
+      header: "Yandex",
+      size: 150,
+      meta: { skeleton: <Skeleton className="h-5 w-20" /> },
+      cell: ({ row }) => <YandexResult page={row.original} />,
+    })
+  if (bing)
     cols.splice(2, 0, {
       accessorKey: "bing",
       header: "Bing",
@@ -167,8 +199,6 @@ function pageColumns(compare: boolean) {
     })
   return cols
 }
-const columns = pageColumns(false)
-const comparison = pageColumns(true)
 
 const filters: Record<PageQuery["status"], string> = {
   all: "Todos los estados",
@@ -197,9 +227,7 @@ function subscribeViewport(onChange: () => void) {
   window.addEventListener("resize", onChange)
   return () => window.removeEventListener("resize", onChange)
 }
-function viewport() {
-  return window.innerWidth < 650 ? "mobile" : window.innerWidth < 940 ? "tablet" : "desktop"
-}
+const viewport = () => window.innerWidth
 
 export function Urls({
   summary,
@@ -227,17 +255,20 @@ export function Urls({
   const [coverage, setCoverage] = useState(initialCoverage)
   const [ranked, setRanked] = useState(false)
   const linked = !!summary.bing.site
+  const yandex = !!summary.yandex.site
+  const [yandexFilter, setYandexFilter] = useState<PageQuery["yandexStatus"]>()
 
   const query = useMemo(
     () => ({
       search: search.trim(),
       status: filter,
       order: linked && ranked ? ("position" as const) : undefined,
+      yandexStatus: yandex ? yandexFilter : undefined,
       ...(coverage ? { coverage } : {}),
       offset: pagination.pageIndex * pagination.pageSize,
       limit: pagination.pageSize,
     }),
-    [search, filter, coverage, pagination, linked, ranked],
+    [search, filter, coverage, pagination, linked, ranked, yandex, yandexFilter],
   )
   const [response, setResponse] = useState<
     | {
@@ -282,29 +313,35 @@ export function Urls({
 
   // Al revisar el mismo conjunto conserva la tabla hasta recibir los datos actualizados.
   const list = response?.query === query ? response.list : undefined
-  const active = !!search || filter !== "all" || !!coverage || ranked
+  const active = !!search || filter !== "all" || !!coverage || ranked || !!yandexFilter
   const reset = () => setPagination((p) => ({ ...p, pageIndex: 0 }))
   const clear = () => {
     setFilter("all")
     setSearch("")
     setCoverage(undefined)
     setRanked(false)
+    setYandexFilter(undefined)
     reset()
   }
   const count = list?.count ?? response?.list?.count ?? 0
-  const layout = useSyncExternalStore(subscribeViewport, viewport, () => "desktop")
+  const width = useSyncExternalStore(subscribeViewport, viewport, () => 1344)
+  const mobile = width < 650
+  const desktop = width >= (linked && yandex ? 1120 : 940)
+  const showYandex = width >= (linked ? 800 : 650)
+  const columns = useMemo(() => pageColumns(linked, yandex), [linked, yandex])
   const columnVisibility = useMemo(
     () => ({
-      coverage: layout === "desktop",
-      lastCrawl: layout === "desktop" || (!linked && layout === "tablet"),
-      bing: layout !== "mobile",
-      details: layout !== "mobile",
+      coverage: desktop,
+      lastCrawl: desktop || (!linked && !yandex && !mobile),
+      bing: !mobile,
+      yandex: showYandex,
+      details: !mobile,
     }),
-    [layout, linked],
+    [desktop, linked, yandex, mobile, showYandex],
   )
   const table = useTable({
     features: dataGridFeatures,
-    columns: linked ? comparison : columns,
+    columns,
     data: list?.rows ?? [],
     // ReUI usa la medición de columnas para fillWidth, sin ajuste manual.
     enableColumnResizing: false,
@@ -377,7 +414,7 @@ export function Urls({
             >
               <SelectTrigger
                 className="max-sm:flex-1"
-                aria-label={linked ? "Filtrar por estado de Google" : "Filtrar por estado"}
+                aria-label={linked || yandex ? "Filtrar por estado de Google" : "Filtrar por estado"}
               >
                 <ListFilter />
                 <SelectValue />
@@ -385,11 +422,35 @@ export function Urls({
               <SelectContent>
                 {Object.entries(filters).map(([id, label]) => (
                   <SelectItem value={id} key={id}>
+                    {yandex && "Google · "}
                     {label}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
+            {yandex && (
+              <Select
+                value={yandexFilter ?? "all"}
+                onValueChange={(v) => {
+                  setYandexFilter(v === "all" ? undefined : (v as PageQuery["yandexStatus"]))
+                  reset()
+                }}
+              >
+                <SelectTrigger className="max-sm:flex-1" aria-label="Filtrar por estado de Yandex">
+                  <ListFilter />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Yandex · Todos los estados</SelectItem>
+                  {(["indexed", "excluded", "unknown", "pending"] as const).map((status) => (
+                    <SelectItem key={status} value={status}>
+                      Yandex · {filters[status]}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value="outside">Yandex · Fuera del sitio</SelectItem>
+                </SelectContent>
+              </Select>
+            )}
             {linked && (
               <Button
                 size="sm"
@@ -442,7 +503,7 @@ export function Urls({
         <CardFooter>
           <DataGridPagination
             sizes={[10, 25, 50]}
-            moreLimit={layout === "mobile" ? 3 : 5}
+            moreLimit={mobile ? 3 : 5}
             className="min-w-0 [&>div]:max-w-full"
           />
         </CardFooter>

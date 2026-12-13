@@ -25,6 +25,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { State } from "./urls"
+import { YandexDetails } from "./yandex"
 import { date, errorText, num, post } from "@/lib/client"
 import { propertyType, siteName, type History, type Site, type Summary } from "@/shared/model"
 
@@ -386,6 +387,7 @@ export function Details({
     }
   }, [summary, id, attempt])
   const d = info?.detail
+  const comparing = !!(summary.bing.site || summary.yandex.site)
   const fields = info && (
     <>
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 max-sm:grid-cols-1 max-sm:gap-y-1 max-sm:[&_dt]:mt-2 gap-y-2 border-y py-4 text-[13px]">
@@ -439,7 +441,7 @@ export function Details({
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2">
-            {summary.bing.site && <strong>Google</strong>}
+            {comparing && <strong>Google</strong>}
             <State status={info.page.status} />
             {info.page.coverage}
           </div>
@@ -447,7 +449,8 @@ export function Details({
           {summary.bing.site && (
             <BingDetails info={info} busy={busy || !summary.bing.configured} check={checkBing} />
           )}
-          {summary.bing.site ? (
+          {summary.yandex.site && <YandexDetails info={info} />}
+          {comparing ? (
             <details className="grid min-w-0 gap-2">
               <summary className="cursor-pointer font-semibold">Detalles técnicos de Google</summary>
               {fields}
@@ -457,7 +460,7 @@ export function Details({
           )}
           <div className="grid gap-2">
             <h3 className="font-semibold">
-              {summary.bing.site ? "Últimas revisiones de Google" : "Últimas revisiones"}
+              {comparing ? "Últimas revisiones de Google" : "Últimas revisiones"}
             </h3>
             {!info.entries.length ? (
               <p className="text-muted-foreground">Sin revisiones todavía.</p>
@@ -478,7 +481,7 @@ export function Details({
           <DialogFooter>
             <Confirm
               title="¿Quitar esta URL?"
-              description="Se eliminarán la URL y sus revisiones en todos los motores de Indexa. Se conserva la información en Google y Bing."
+              description="Se eliminarán la URL y su historial de todos los motores en Indexa. Los buscadores conservarán sus datos."
               action="Quitar URL"
               onConfirm={remove}
             >
@@ -489,7 +492,7 @@ export function Details({
             </Confirm>
             <Button onClick={check} disabled={busy}>
               {busy ? <Spinner /> : <RotateCw />}
-              {summary.bing.site ? "Revisar en Google" : "Revisar URL"}
+              {comparing ? "Revisar en Google" : "Revisar URL"}
             </Button>
           </DialogFooter>
         </>

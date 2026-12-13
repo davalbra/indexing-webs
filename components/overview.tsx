@@ -234,7 +234,7 @@ function Coverage({ counts, onFilter }: { counts: Counts; onFilter: Filter }) {
   return (
     <Card className="min-w-0">
       <CardHeader className="flex flex-wrap items-center justify-between gap-2">
-        <CardTitle>Cobertura del índice</CardTitle>
+        <CardTitle>Cobertura en Google</CardTitle>
         <Button variant="ghost" size="sm" onClick={() => onFilter("all")}>
           {num(count)} {count === 1 ? "URL" : "URLs"} <ChevronRight />
         </Button>
@@ -342,7 +342,7 @@ function Reasons({ summary, onFilter }: { summary: Summary; onFilter: Filter }) 
             </Badge>
             <div className="grid gap-1">
               <p className="font-medium">
-                {complete ? "Todas las URLs están indexadas" : "Aún faltan resultados"}
+                {complete ? "Google ha indexado todas las URLs" : "Aún faltan resultados"}
               </p>
               <p className="text-sm text-muted-foreground">
                 {complete
@@ -390,7 +390,7 @@ export function Overview({
       {range && (
         <Card className="min-w-0">
           <CardHeader className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle>Evolución de la indexación</CardTitle>
+            <CardTitle>Evolución de la indexación en Google</CardTitle>
             <Select value={String(range)} onValueChange={setDays}>
               <SelectTrigger aria-label="Período" size="sm">
                 <CalendarDays />

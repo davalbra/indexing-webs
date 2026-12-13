@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { useTable, type ColumnDef, type PaginationState } from "@tanstack/react-table"
-import { ChevronRight, Link2, ListFilter, RotateCw, TriangleAlert, X } from "lucide-react"
+import { ArrowUpNarrowWide, ChevronRight, Link2, ListFilter, RotateCw, TriangleAlert, X } from "lucide-react"
 import { Badge } from "@/components/reui/badge"
 import {
   DataGrid,
@@ -56,6 +56,31 @@ function Coverage({ page, compact = false }: { page: PageRow; compact?: boolean 
   )
 }
 
+function BingResult({ page, compact = false }: { page: PageRow; compact?: boolean }) {
+  const bing = page.bing
+  const position = bing?.performance?.position
+  const result = bing?.detail?.coverageState ?? (bing ? "Pendiente" : "Fuera del prefijo")
+  return (
+    <div
+      className={compact ? "text-xs text-muted-foreground" : "flex flex-wrap items-center gap-x-2 gap-y-0.5"}
+    >
+      {compact && "Bing · "}
+      {bing?.error && (
+        <TriangleAlert className="mr-1 inline size-3.5 text-destructive" aria-label="Error de Bing" />
+      )}
+      <span title={bing?.error || date(bing?.detail?.lastCrawlTime ?? null)}>{result}</span>
+      {position != null && (
+        <span
+          className="text-xs text-muted-foreground tabular-nums"
+          title={"Posición media en Bing · " + bing?.performance?.date}
+        >
+          {compact && " · "}Pos. {num(position)}
+        </span>
+      )}
+    </div>
+  )
+}
+
 function PageUrl({ page }: { page: PageRow }) {
   const { props, table } = useDataGrid<PageRow>()
   const compact = !table.getColumn("coverage")?.getIsVisible()
@@ -83,50 +108,67 @@ function PageUrl({ page }: { page: PageRow }) {
         </span>
       </button>
       {compact && <Coverage page={page} compact />}
+      {table.getAllLeafColumns().some((c) => c.id === "bing" && !c.getIsVisible()) && (
+        <BingResult page={page} compact />
+      )}
     </div>
   )
 }
 
-const columns: ColumnDef<DataGridFeatures, PageRow>[] = [
-  {
-    accessorKey: "url",
-    header: "URL",
-    size: 120,
-    meta: { fillWidth: true, skeleton: <Skeleton className="h-4 w-52 max-w-full" /> },
-    cell: ({ row }) => <PageUrl page={row.original} />,
-  },
-  {
-    accessorKey: "status",
-    header: "Estado",
-    size: 136,
-    meta: { skeleton: <Skeleton className="h-5 w-20" /> },
-    cell: ({ row }) => <State status={row.original.status} />,
-  },
-  {
-    accessorKey: "coverage",
-    header: "Resultado de Google",
-    size: 300,
-    meta: { skeleton: <Skeleton className="h-4 w-32" /> },
-    cell: ({ row }) => <Coverage page={row.original} />,
-  },
-  {
-    accessorKey: "lastCrawl",
-    header: "Último rastreo",
-    size: 144,
-    meta: { skeleton: <Skeleton className="h-4 w-24" /> },
-    cell: ({ row }) => (
-      <span className="text-muted-foreground tabular-nums" title={date(row.original.lastCrawl)}>
-        {date(row.original.lastCrawl, false)}
-      </span>
-    ),
-  },
-  {
-    id: "details",
-    header: "",
-    size: 45,
-    cell: () => <ChevronRight className="size-4 text-muted-foreground" />,
-  },
-]
+function pageColumns(compare: boolean) {
+  const cols: ColumnDef<DataGridFeatures, PageRow>[] = [
+    {
+      accessorKey: "url",
+      header: "URL",
+      size: 120,
+      meta: { fillWidth: true, skeleton: <Skeleton className="h-4 w-52 max-w-full" /> },
+      cell: ({ row }) => <PageUrl page={row.original} />,
+    },
+    {
+      accessorKey: "status",
+      header: compare ? "Google" : "Estado",
+      size: 136,
+      meta: { skeleton: <Skeleton className="h-5 w-20" /> },
+      cell: ({ row }) => <State status={row.original.status} />,
+    },
+    {
+      accessorKey: "coverage",
+      header: "Resultado de Google",
+      size: compare ? 216 : 300,
+      meta: { skeleton: <Skeleton className="h-4 w-32" /> },
+      cell: ({ row }) => <Coverage page={row.original} />,
+    },
+    {
+      accessorKey: "lastCrawl",
+      header: compare ? "Rastreo de Google" : "Último rastreo",
+      size: compare ? 158 : 144,
+      meta: { skeleton: <Skeleton className="h-4 w-24" /> },
+      cell: ({ row }) => (
+        <span className="text-muted-foreground tabular-nums" title={date(row.original.lastCrawl)}>
+          {date(row.original.lastCrawl, false)}
+        </span>
+      ),
+    },
+    {
+      id: "details",
+      header: "",
+      size: 45,
+      cell: () => <ChevronRight className="size-4 text-muted-foreground" />,
+    },
+  ]
+
+  if (compare)
+    cols.splice(2, 0, {
+      accessorKey: "bing",
+      header: "Bing",
+      size: 178,
+      meta: { skeleton: <Skeleton className="h-4 w-24" /> },
+      cell: ({ row }) => <BingResult page={row.original} />,
+    })
+  return cols
+}
+const columns = pageColumns(false)
+const comparison = pageColumns(true)
 
 const filters: Record<PageQuery["status"], string> = {
   all: "Todos los estados",
@@ -183,23 +225,29 @@ export function Urls({
   const [search, setSearch] = useState("")
   const [filter, setFilter] = useState(initialFilter)
   const [coverage, setCoverage] = useState(initialCoverage)
+  const [ranked, setRanked] = useState(false)
+  const linked = !!summary.bing.site
 
   const query = useMemo(
     () => ({
       search: search.trim(),
       status: filter,
+      order: linked && ranked ? ("position" as const) : undefined,
       ...(coverage ? { coverage } : {}),
       offset: pagination.pageIndex * pagination.pageSize,
       limit: pagination.pageSize,
     }),
-    [search, filter, coverage, pagination],
+    [search, filter, coverage, pagination, linked, ranked],
   )
-  const [response, setResponse] = useState<{
-    query: PageQuery
-    summary: Summary
-    list?: PageList
-    error?: string
-  } | undefined>(() =>
+  const [response, setResponse] = useState<
+    | {
+        query: PageQuery
+        summary: Summary
+        list?: PageList
+        error?: string
+      }
+    | undefined
+  >(() =>
     initialPages && initialFilter === "all" && !initialCoverage
       ? { query, summary, list: initialPages }
       : undefined,
@@ -234,23 +282,29 @@ export function Urls({
 
   // Al revisar el mismo conjunto conserva la tabla hasta recibir los datos actualizados.
   const list = response?.query === query ? response.list : undefined
-  const active = !!search || filter !== "all" || !!coverage
+  const active = !!search || filter !== "all" || !!coverage || ranked
   const reset = () => setPagination((p) => ({ ...p, pageIndex: 0 }))
   const clear = () => {
     setFilter("all")
     setSearch("")
     setCoverage(undefined)
+    setRanked(false)
     reset()
   }
   const count = list?.count ?? response?.list?.count ?? 0
   const layout = useSyncExternalStore(subscribeViewport, viewport, () => "desktop")
   const columnVisibility = useMemo(
-    () => ({ coverage: layout === "desktop", lastCrawl: layout !== "mobile", details: layout !== "mobile" }),
-    [layout],
+    () => ({
+      coverage: layout === "desktop",
+      lastCrawl: layout === "desktop" || (!linked && layout === "tablet"),
+      bing: layout !== "mobile",
+      details: layout !== "mobile",
+    }),
+    [layout, linked],
   )
   const table = useTable({
     features: dataGridFeatures,
-    columns,
+    columns: linked ? comparison : columns,
     data: list?.rows ?? [],
     // ReUI usa la medición de columnas para fillWidth, sin ajuste manual.
     enableColumnResizing: false,
@@ -321,7 +375,10 @@ export function Urls({
                 reset()
               }}
             >
-              <SelectTrigger className="max-sm:flex-1" aria-label="Filtrar por estado">
+              <SelectTrigger
+                className="max-sm:flex-1"
+                aria-label={linked ? "Filtrar por estado de Google" : "Filtrar por estado"}
+              >
                 <ListFilter />
                 <SelectValue />
               </SelectTrigger>
@@ -333,6 +390,21 @@ export function Urls({
                 ))}
               </SelectContent>
             </Select>
+            {linked && (
+              <Button
+                size="sm"
+                variant={ranked ? "secondary" : "outline"}
+                aria-pressed={ranked}
+                title="Ordenar primero las mejores posiciones medias de Bing"
+                onClick={() => {
+                  setRanked(!ranked)
+                  reset()
+                }}
+              >
+                <ArrowUpNarrowWide />
+                Posición en Bing
+              </Button>
+            )}
             {active && (
               <Button variant="ghost" size="icon-sm" onClick={clear} aria-label="Limpiar filtros">
                 <X />

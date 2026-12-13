@@ -1,10 +1,10 @@
 import { Pool, type PoolClient } from "pg"
 import { attachDatabasePool } from "@vercel/functions"
-import { GoogleConsole, GoogleError } from "./google.ts"
+import { GoogleConsole, googleEngine, GoogleError } from "./google.ts"
 import { InputError, seal, settings, unseal } from "./security.ts"
 import { snapshot } from "./snapshot.ts"
 import { collect } from "./urls.ts"
-import type { History, PageList, PageQuery, Site, Summary } from "../shared/model.ts"
+import type { Counts, History, PageList, PageQuery, Site, Summary } from "../shared/model.ts"
 
 let pool: Pool | undefined
 export function database() {
@@ -42,7 +42,12 @@ export async function connection(db: Pool) {
   return new GoogleConsole({ clientId: config.clientId, clientSecret: config.clientSecret, refreshToken })
 }
 
+export async function inspectionEngine(db: Pool) {
+  return googleEngine(await connection(db))
+}
+
 const siteFields = 'id, property, enabled, last_error AS "lastError"'
+const reason = "coalesce(nullif(detail->>'coverageState', ''), 'Google no indicó el motivo')"
 const pageFields = `id, url, status, checked_at AS "checkedAt", detail->>'lastCrawlTime' AS "lastCrawl",
   detail->>'coverageState' AS coverage, last_error AS error`
 
@@ -60,6 +65,8 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
     return {
       ...base,
       counts: { indexed: 0, excluded: 0, unknown: 0, pending: 0 },
+      exclusions: [],
+      errors: 0,
       series: [],
       changes: [],
       lastCheck: null,
@@ -67,7 +74,12 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
     }
   const args = [site.id]
   const [counts, history, changes, last] = await Promise.all([
-    db.query("SELECT status, count(*)::int AS count FROM pages WHERE site_id=$1 GROUP BY status", args),
+    db.query<{ status: keyof Counts; count: number; errors: number; coverage: string | null }>(
+      `SELECT status, count(*)::int AS count, count(last_error)::int AS errors,
+        CASE WHEN status='excluded' THEN ${reason} END AS coverage
+       FROM pages WHERE site_id=$1 GROUP BY status, coverage ORDER BY count DESC, coverage`,
+      args,
+    ),
     db.query(
       `SELECT to_char(day, 'YYYY-MM-DD') AS day, indexed, excluded, pending, unknown
       FROM daily WHERE site_id=$1 AND day > (now() AT TIME ZONE 'America/Guayaquil')::date - 90 ORDER BY day`,
@@ -85,16 +97,19 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
       args,
     ),
   ])
-  const current = {
-    indexed: 0,
-    excluded: 0,
-    pending: 0,
-    unknown: 0,
-    ...Object.fromEntries(counts.rows.map((c) => [c.status, c.count])),
+  const current: Counts = { indexed: 0, excluded: 0, unknown: 0, pending: 0 }
+  const exclusions: Summary["exclusions"] = []
+  let errors = 0
+  for (const row of counts.rows) {
+    current[row.status] += row.count
+    errors += row.errors
+    if (row.coverage) exclusions.push({ coverage: row.coverage, count: row.count })
   }
   return {
     ...base,
     counts: current,
+    exclusions,
+    errors,
     series: history.rows,
     changes: changes.rows,
     lastCheck: last.rows[0].stamp,
@@ -104,10 +119,11 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
 
 export async function listPages(db: Pool, siteId: number, q: PageQuery): Promise<PageList> {
   const filter = `FROM pages WHERE site_id=$1 AND strpos(lower(url),lower($2))>0
-    AND ($3='all' OR status=$3 OR ($3='unconfirmed' AND status IN ('pending','unknown')) OR ($3='errors' AND last_error IS NOT NULL))`
-  const args = [siteId, q.search, q.status]
+    AND ($3='all' OR status=$3 OR ($3='unconfirmed' AND status IN ('pending','unknown')) OR ($3='errors' AND last_error IS NOT NULL))
+    AND ($4::text IS NULL OR ${reason}=$4)`
+  const args = [siteId, q.search, q.status, q.coverage ?? null]
   const [list, count] = await Promise.all([
-    db.query(`SELECT ${pageFields} ${filter} ORDER BY id DESC LIMIT $4 OFFSET $5`, [
+    db.query(`SELECT ${pageFields} ${filter} ORDER BY id DESC LIMIT $5 OFFSET $6`, [
       ...args,
       q.limit,
       q.offset,
@@ -115,6 +131,15 @@ export async function listPages(db: Pool, siteId: number, q: PageQuery): Promise
     db.query(`SELECT count(*)::int AS n ${filter}`, args),
   ])
   return { rows: list.rows, count: count.rows[0].n }
+}
+
+export async function trackedUrls(db: Pool, siteId: number, urls: string[]) {
+  if (!urls.length) return new Set<string>()
+  const { rows } = await db.query<{ url: string }>(
+    "SELECT url FROM pages WHERE site_id=$1 AND url=ANY($2::text[])",
+    [siteId, urls],
+  )
+  return new Set(rows.map((row) => row.url))
 }
 
 export async function history(db: Pool, siteId: number, pageId: number): Promise<History> {

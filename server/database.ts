@@ -4,8 +4,9 @@ import { GoogleConsole, googleEngine, GoogleError } from "./google.ts"
 import { InputError, seal, settings, unseal } from "./security.ts"
 import { bingSummary } from "./bing-store.ts"
 import { unreadAlerts } from "./alerts.ts"
+import { getPriorities } from "./priorities.ts"
 import { braveAccess, braveConfigured } from "./brave.ts"
-import { syncEnginePages } from "./engine-store.ts"
+import { syncEnginePages, transact } from "./engine-store.ts"
 import { indexNowSummary } from "./indexnow-monitor.ts"
 import { yandexSummary } from "./yandex-store.ts"
 import { snapshot } from "./snapshot.ts"
@@ -87,13 +88,14 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
       counts: { indexed: 0, excluded: 0, unknown: 0, pending: 0 },
       exclusions: [],
       errors: 0,
+      priorities: [],
       series: [],
       changes: [],
       lastCheck: null,
       used: 0,
     }
   const args = [site.id]
-  const [counts, history, changes, last, bing, yandex, indexNow, unread] = await Promise.all([
+  const [counts, history, changes, last, bing, yandex, indexNow, unread, priorities] = await Promise.all([
     db.query<{ status: keyof Counts; count: number; errors: number; coverage: string | null }>(
       `SELECT status, count(*)::int AS count, count(last_error)::int AS errors,
         CASE WHEN status='excluded' THEN ${reason} END AS coverage
@@ -120,6 +122,7 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
     yandexSummary(db, site.id),
     indexNowSummary(db, site),
     unreadAlerts(db, site.id),
+    getPriorities(db, site.id),
   ])
   const current: Counts = { indexed: 0, excluded: 0, unknown: 0, pending: 0 }
   const exclusions: Summary["exclusions"] = []
@@ -132,6 +135,7 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
   return {
     ...base,
     unreadAlerts: unread,
+    priorities,
     bing,
     yandex,
     indexNow,
@@ -185,9 +189,7 @@ export async function history(db: Pool, siteId: number, pageId: number): Promise
 }
 
 export async function editPages<T>(db: Pool, siteId: number, edit: (client: PoolClient) => Promise<T>) {
-  const client = await db.connect()
-  try {
-    await client.query("BEGIN")
+  return transact(db, async (client) => {
     const site = await client.query(
       `SELECT lock_until > now() OR EXISTS (
         SELECT 1 FROM engine_sites WHERE site_id=$1 AND engine<>'indexnow' AND lock_until > now()
@@ -197,14 +199,8 @@ export async function editPages<T>(db: Pool, siteId: number, edit: (client: Pool
     if (site.rows[0]?.busy) throw new InputError("Hay una revisión en curso. Inténtalo al terminar.")
     const result = await edit(client)
     await snapshot(client, siteId)
-    await client.query("COMMIT")
     return result
-  } catch (error) {
-    await client.query("ROLLBACK")
-    throw error
-  } finally {
-    client.release()
-  }
+  })
 }
 
 export async function importPages(db: Pool, site: Site, inputs: string[]) {

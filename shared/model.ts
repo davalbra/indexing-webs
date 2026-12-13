@@ -1,3 +1,5 @@
+import type { Priority } from "./priorities.ts"
+
 export type Inspection = {
   verdict: string
   coverageState: string
@@ -125,6 +127,7 @@ export type Summary = {
   series: (Counts & { day: string })[]
   changes: Change[]
   unreadAlerts: number
+  priorities: Priority[]
   lastCheck: string | null
   used: number
 }

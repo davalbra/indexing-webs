@@ -1,3 +1,5 @@
+import https from "node:https"
+import { mockBingGet } from "../tests/bing-https.mjs"
 import { createHash } from "node:crypto"
 
 const original = globalThis.fetch
@@ -8,6 +10,42 @@ const page = "https://example.org/guia"
 const denied = () => Response.json({ error: "invalid_grant" }, { status: 401 })
 let needsConsent = false
 let renewed = false
+
+function bingResponse(url) {
+  const param = (name) => url.searchParams.get(name)?.replace(/^['"]|['"]$/g, "")
+  if (param("apikey") !== "a".repeat(32)) {
+    return Response.json({ ErrorCode: 3, Message: "Invalid API key" }, { status: 400 })
+  }
+  const site = "https://example.org/"
+  const method = url.pathname.split("/").at(-1)
+  if (method === "GetUserSites") {
+    return Response.json({
+      d: [
+        { Url: "https://blog.example.org/", IsVerified: false },
+        { Url: site, IsVerified: true },
+      ],
+    })
+  }
+  if (param("siteUrl") !== site) return denied()
+  const date = (daysAgo) => `/Date(${Date.now() - daysAgo * 86_400_000})/`
+  switch (method) {
+    case "GetUrlInfo":
+      if (param("url") !== page) return denied()
+      return Response.json({
+        d: { Url: page, LastCrawledDate: date(1), DiscoveryDate: date(7), HttpStatus: 200, IsPage: true },
+      })
+    case "GetPageStats":
+      return Response.json({
+        d: [{ Query: page, AvgImpressionPosition: 6.5, Impressions: 42, Clicks: 3, Date: date(1) }],
+      })
+    case "GetCrawlStats":
+      return Response.json({ d: [{ InIndex: 17, Date: date(1) }] })
+    default:
+      throw new Error("Consulta inesperada a Bing en E2E: " + url.pathname)
+  }
+}
+
+https.get = mockBingGet(bingResponse)
 
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input)

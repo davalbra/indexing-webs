@@ -50,7 +50,18 @@ test("el retorno cancelado consume el estado y mantiene privadas las fuentes de 
   expect(cancelled.headers().location).toBe(baseURL + "/?google=cancelled&site=7")
   const repeated = await request.get(callback.href, { maxRedirects: 0 })
   expect(repeated.headers().location).toBe(baseURL + "/?google=expired")
-  for (const action of ["properties", "sources", "preview", "inspect"]) {
+  for (const action of [
+    "properties",
+    "sources",
+    "preview",
+    "inspect",
+    "bing-connect",
+    "bing-properties",
+    "bing-link",
+    "bing-inspect",
+    "bing-unlink",
+    "bing-disconnect",
+  ]) {
     const response = await request.post("/api/" + action, { headers, data: { siteId: 1 } })
     expect(response.status()).toBe(401)
   }
@@ -107,6 +118,123 @@ test("conecta Google, importa y revisa una página y conserva el historial al de
   expect((await db.query("SELECT encrypted_token FROM google_connection")).rows).toEqual([
     { encrypted_token: null },
   ])
+  expect((await db.query("SELECT status FROM inspections")).rows).toEqual([{ status: "indexed" }])
+})
+
+test("conecta, revisa y desconecta Bing sin alterar la revisión de Google", async ({ page, baseURL }) => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true })
+  await openProperty(page, baseURL!)
+  await button("Añadir y revisar (1)").click()
+  await expect(page.getByText(/^Última revisión /)).toBeVisible()
+  await button("Configuración").click()
+
+  const invalidKey = "b".repeat(32)
+  const rejected = await page.request.post("/api/bing-connect", {
+    headers: { origin: baseURL! },
+    data: { siteId: 1, apiKey: invalidKey },
+  })
+  expect(rejected.status()).toBeGreaterThanOrEqual(400)
+  expect(rejected.status()).toBeLessThan(500)
+  expect(await rejected.text()).not.toContain(invalidKey)
+
+  const apiKey = "a".repeat(32)
+  await page.getByLabel("Clave API de Bing").fill(apiKey)
+  const connect = page.waitForResponse("**/api/bing-connect")
+  await button("Conectar Bing").click()
+  const connected = await connect
+  expect(connected.status()).toBe(200)
+  expect(await connected.text()).not.toContain(apiKey)
+  await expect(button("Vincular propiedad")).toBeEnabled()
+  await expect(page.getByRole("combobox", { name: "Propiedad de Bing" })).toContainText(
+    "https://example.org/ · 1 URL",
+  )
+  const link = page.waitForResponse("**/api/bing-link")
+  await button("Vincular propiedad").click()
+  const linked = await link
+  expect(linked.status()).toBe(200)
+  expect(linked.request().postDataJSON()).toMatchObject({ property: "https://example.org/", siteId: 1 })
+  await button("Resumen").click()
+  const inspected = page.waitForResponse("**/api/bing-inspect")
+  await button("Revisar en Bing").click()
+  expect((await inspected).status()).toBe(200)
+  await expect(page.getByText("17", { exact: true })).toBeVisible()
+  await page.setViewportSize({ width: 375, height: 795 })
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  await button("URLs").click()
+  const detail = button("Ver detalle de https://example.org/guia")
+  const row = page.getByRole("row").filter({ has: detail })
+  await expect(row).toContainText("Rastreada")
+  await button("Posición en Bing").click()
+  await expect(button("Posición en Bing")).toHaveAttribute("aria-pressed", "true")
+  await expect(row).toContainText(/Pos\. 6[.,]5/)
+  await expect(row).toContainText("Indexada")
+  await detail.click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog).toContainText(/posición media.*6[,.]5/is)
+  const review = page.waitForResponse("**/api/bing-inspect")
+  await dialog.getByRole("button", { name: "Revisar en Bing" }).click()
+  expect((await review).request().postDataJSON()).toMatchObject({ siteId: 1, pageId: 1 })
+  await dialog.getByText("Historial de Bing").click()
+  await expect(dialog.getByText("Rastreada", { exact: true })).toHaveCount(3)
+  await dialog.getByText("Historial de Bing").click()
+  await expect(dialog).toContainText("URL en Google")
+  await expect(dialog.getByText("Posición media", { exact: true })).toBeInViewport()
+  await page.setViewportSize({ width: 1280, height: 920 })
+  await page.keyboard.press("Escape")
+  await expect(page.getByRole("columnheader", { name: "Bing", exact: true })).toBeVisible()
+  await expect(row).toContainText("Rastreada")
+
+  await button("Configuración").click()
+  await button("Desconectar Bing").click()
+  await page.getByRole("alertdialog").getByRole("button", { name: "Desconectar Bing" }).click()
+  await expect(button("Conectar Bing")).toBeVisible()
+  await page.reload()
+  await button("URLs").click()
+  await expect(row).toContainText("Indexada")
+  expect((await db.query("SELECT status FROM inspections")).rows).toEqual([{ status: "indexed" }])
+})
+
+test("el cron comparte el horario y conserva la cuota y el historial de cada motor", async ({
+  page,
+  baseURL,
+}) => {
+  await openProperty(page, baseURL!)
+  await page.getByRole("checkbox", { name: /Revisar al añadir/ }).uncheck()
+  await page.getByRole("button", { name: "Añadir al monitor (1)" }).click()
+  await expect(page.getByRole("button", { name: "Revisar pendientes" })).toBeEnabled()
+  async function post(action: string, data: Record<string, unknown>) {
+    const response = await page.request.post("/api/" + action, {
+      headers: { origin: baseURL! },
+      data: { ...data, siteId: 1 },
+    })
+    expect(response.status()).toBe(200)
+    return response.json()
+  }
+  const headers = { authorization: "Bearer " + process.env.INDEXA_E2E_CRON }
+  const property = "https://example.org/"
+  expect(await post("bing-connect", { apiKey: "a".repeat(32) })).toEqual({
+    properties: [{ property, eligible: 1, inUse: false }],
+  })
+  await post("bing-link", { property })
+  await post("schedule", { enabled: false })
+  const run = async (checked: number) => {
+    const result = await page.request.get("/api/cron", { headers })
+    expect(result.status()).toBe(200)
+    expect(await result.json()).toMatchObject({ checked, errors: 0, bing: { checked, errors: 0 } })
+  }
+  await run(0)
+  await post("schedule", { enabled: true })
+  await run(1)
+  await run(0)
+  const summary = await post("summary", {})
+  expect(summary).toMatchObject({
+    used: 1,
+    counts: { indexed: 1 },
+    bing: { site: { eligible: 1, crawled: 1, used: 1, index: { inIndex: 17 } } },
+  })
+  await post("disconnect", {})
+  expect((await page.request.get("/api/cron", { headers })).status()).toBe(503)
+  expect((await db.query("SELECT status FROM engine_inspections")).rows).toEqual([{ status: "unknown" }])
   expect((await db.query("SELECT status FROM inspections")).rows).toEqual([{ status: "indexed" }])
 })
 

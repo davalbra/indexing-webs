@@ -1,6 +1,6 @@
 # Indexa · indexing-webs
 
-Monitor privado de indexación para propiedades de Google Search Console. Usa Next.js, TypeScript, Tailwind CSS, ReUI y PostgreSQL en Neon. Funciona en local y en Vercel. Arranca sin sitios ni URLs y permite el acceso a una sola cuenta de Google.
+Monitor privado de indexación en Google Search Console y de rastreo y rendimiento en Microsoft Bing. Usa Next.js, TypeScript, Tailwind CSS, ReUI y PostgreSQL en Neon. Funciona en local y en Vercel. Arranca sin sitios ni URLs y permite el acceso a una sola cuenta de Google.
 
 ## Puesta en marcha
 
@@ -17,7 +17,7 @@ Monitor privado de indexación para propiedades de Google Search Console. Usa Ne
 | `APP_URL` | Origen exacto del panel, sin ruta ni parámetros. |
 | `ADMIN_EMAIL` | Correo verificado de la única cuenta permitida. La primera conexión vincula su identificador de Google a la base. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Datos del cliente OAuth web. |
-| `APP_SECRET` | Secreto aleatorio para cifrar credenciales y cookies. Al cambiarlo debes volver a autorizar Google. |
+| `APP_SECRET` | Secreto aleatorio para cifrar credenciales y cookies. Al cambiarlo debes volver a autorizar Google y conectar de nuevo Bing. |
 | `CRON_SECRET` | Secreto independiente para autenticar la revisión diaria de Vercel. |
 | `DATABASE_URL` | Conexión agrupada de Neon para la aplicación, con TLS. |
 | `DATABASE_URL_UNPOOLED` | Conexión directa para aplicar el esquema. Solo se necesita en el entorno de migración. |
@@ -32,22 +32,38 @@ Genera cada secreto por separado con `openssl rand -hex 32`. Guarda los valores 
 
 La importación es puntual. **Revisar al añadir** intenta inspeccionar hasta 50 URLs pendientes en 90 segundos. Desactívalo para importar sin consumir cuota de inspección. Puedes continuar con **Revisar pendientes**, repetir una ronda con **Revisar ahora** o consultar una sola página desde su detalle.
 
+## Conectar Microsoft Bing
+
+1. Si ya usabas la versión de Google, ejecuta `pnpm db:migrate` con la conexión directa de esa instalación. El esquema adicional conserva el inventario y las inspecciones de Google. En una instalación nueva basta con la migración del paso 3.
+2. En [Bing Webmaster Tools](https://www.bing.com/webmasters/), añade y verifica el sitio o impórtalo desde Google Search Console. Comprueba el protocolo y el subdominio. Para seguir `https://www.example.org/articulo`, elige una propiedad compatible con `https://www.example.org/`.
+3. Abre **Configuración → Acceso a API → Clave API** en Bing. Usa la [clave de tu cuenta](https://learn.microsoft.com/en-us/bingwebmaster/getting-access) y guárdala en **Configuración → Microsoft Bing** de Indexa. La clave cubre los sitios verificados de la cuenta. Indexa la valida y la cifra en el servidor con una clave separada de Google. La aplicación solo realiza consultas de lectura.
+4. Elige una propiedad verificada y pulsa **Vincular propiedad**. La lista muestra primero las disponibles que abarcan más URLs. Cada propiedad de Google admite un vínculo activo de Bing y viceversa. Las siguientes importaciones incorporan las URLs compatibles automáticamente. Quitar una URL elimina su historial de ambos motores en el monitor.
+5. En **Resumen**, pulsa **Revisar en Bing**. Se priorizan las pendientes. La revisión del sitio también actualiza sus informes. Desde el detalle puedes consultar el rastreo de una sola página sin volver a descargar las estadísticas.
+
+### Interpretar los resultados de Bing
+
+- El [total en el índice](https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi.getcrawlstats?view=bing-webmaster-dotnet) abarca la propiedad de Bing completa. Puede ser mayor que el conjunto de URLs del monitor.
+- [GetUrlInfo](https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi.geturlinfo?view=bing-webmaster-dotnet) aporta datos de descubrimiento, rastreo y HTTP. Ni el rastreo ni una respuesta HTTP 200 confirman que la página esté indexada. Para comprobarlo, usa la inspección de URL en Bing Webmaster Tools. La cobertura y los cambios de estado del panel corresponden a Google.
+- **Posición en Bing** ordena las URLs de menor a mayor posición media en impresiones y deja las que carecen de posición al final. El detalle incluye clics, impresiones y la fecha del último registro disponible por URL. [GetPageStats](https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi.getpagestats?view=bing-webmaster-dotnet) se actualiza semanalmente. La ausencia de datos no indica una exclusión.
+- **Desvincular propiedad** pausa Bing para ese sitio. **Desconectar Bing** elimina la clave guardada y desvincula todos los sitios. El historial permanece disponible al volver a vincular la misma propiedad. Para revocar la clave en Microsoft, usa la sección de acceso a API de Bing y ten en cuenta que otras aplicaciones pueden depender de ella.
+
 ## Seguimiento y límites
 
 - La [API de inspección](https://developers.google.com/webmaster-tools/v1/urlInspection.index/inspect) consulta el índice conocido de Google. El permiso de Search Console es de solo lectura. También se solicitan identidad y correo para verificar el acceso. La aplicación no solicita indexación ni prueba una página en vivo.
 - La cobertura compara las URLs indexadas con todas las monitoreadas. Pulsa un motivo de exclusión para filtrar las páginas afectadas. El panel distingue URLs pendientes, respuestas sin veredicto y errores de consulta. Un fallo de red conserva el último resultado válido. **Cambios** recoge las 100 últimas transiciones confirmadas entre indexada y sin indexar. La gráfica de evolución aparece cuando hay datos de al menos dos días.
 - [Vercel Cron](https://vercel.com/docs/cron-jobs/manage-cron-jobs) llama a `/api/cron` en producción cada día a las 12 UTC (07:00 de Ecuador continental). En local, `pnpm monitor` comprueba cada hora qué URLs siguen pendientes del día mientras el proceso esté activo. Para una sola pasada usa `pnpm monitor --once`.
-- El monitor limita los intentos por propiedad a 600 por minuto y 2 000 en 24 horas. Cada ejecución dispone de hasta cuatro minutos. Se priorizan las páginas pendientes y las más antiguas. En sitios grandes completar una ronda puede llevar varios días. Otras aplicaciones pueden consumir parte de la [cuota de Google](https://developers.google.com/webmaster-tools/limits).
-- **Cerrar sesión** conserva el monitoreo. **Desconectar Google** elimina el token guardado y conserva el historial. Para revocar el permiso en Google usa [Conexiones de la cuenta](https://myaccount.google.com/connections). Las aplicaciones externas [en fase de pruebas](https://developers.google.com/identity/protocols/oauth2#expiration) pueden necesitar una nueva autorización a los siete días.
+- En Google, el monitor limita los intentos por propiedad a 600 por minuto y 2 000 en 24 horas. Cada ejecución dispone de hasta cuatro minutos. Se priorizan las páginas pendientes y las más antiguas. En sitios grandes completar una ronda puede llevar varios días. Otras aplicaciones pueden consumir parte de la [cuota de Google](https://developers.google.com/webmaster-tools/limits).
+- En Bing, Indexa reserva hasta 60 inspecciones por minuto y 1 000 en 24 horas por propiedad. Son límites locales. El proveedor puede aplicar otros. Si rechaza la clave o limita la cuenta, se detiene la ronda de Bing. La revisión automática intenta descargar los informes de cada propiedad una vez por día de Ecuador continental. La pausa de un sitio se aplica a ambos motores.
+- **Cerrar sesión** conserva el monitoreo. **Desconectar Google** elimina el token guardado, conserva el historial y pausa las revisiones de ambos motores hasta recuperar el acceso al panel. Para borrar también la clave de Bing, desconecta Bing primero. Para revocar el permiso en Google usa [Conexiones de la cuenta](https://myaccount.google.com/connections). Las aplicaciones externas [en fase de pruebas](https://developers.google.com/identity/protocols/oauth2#expiration) pueden necesitar una nueva autorización a los siete días.
 
 ## Integrar otro motor
 
-Google es el único motor activo. El panel, el cron y el monitor local usan la misma [cola de revisión](server/monitor.ts). La interfaz [`InspectionEngine`](server/engine.ts) define la inspección, los límites por propiedad y el tratamiento de errores. El [adaptador de Google](server/google.ts) traduce cada veredicto a `indexed`, `excluded` o `unknown`. Si se revoca la autorización, detiene la ronda para todas las propiedades de esa conexión.
+El panel, el cron y el monitor local usan la [cola de revisión](server/monitor.ts). Cada [adaptador](server/engine.ts) identifica su motor, define los límites e interpreta los resultados y errores. [Google](server/google.ts) aporta los veredictos definitivos y mantiene el inventario de URLs. [Bing](server/bing.ts) guarda el rastreo con estado común `unknown` y conserva los detalles específicos de su API.
 
-La autenticación del panel y el descubrimiento de propiedades siguen ligados a Google. Antes de habilitar varios motores a la vez, hay que distinguir en la base de datos las conexiones y propiedades de cada motor para que una misma URL tenga cuotas e historiales independientes.
+Las tablas `engine_*` separan las credenciales, los vínculos, los resultados, el historial y los intentos de los motores adicionales. Se relacionan con las páginas originales mediante claves foráneas. Para incorporar otro proveedor, define su alcance y su adaptador, registra su almacenamiento en la cola e intégralo en la [revisión programada](server/scheduled.ts). Comprueba con pruebas aisladas que los fallos de un motor preservan los resultados de los demás.
 
 ## Verificación
 
 - `pnpm check` ejecuta TypeScript y ESLint. `pnpm build` compila para producción. `pnpm start` sirve esa compilación en la interfaz local.
 - `pnpm test` valida OAuth, el procesamiento de sitemaps, permisos y cifrado. Con `TEST_DATABASE_URL` apuntando a un Postgres de pruebas, también valida la cola, el historial, los límites y las importaciones en esquemas temporales aislados. Usa una base exclusiva de pruebas.
-- `pnpm test:e2e` requiere una compilación previa y Chrome o Chromium de Playwright. Permite indicar el ejecutable con `CHROME_PATH`. Prueba el panel sin configurar en el puerto 3410. Con `TEST_DATABASE_URL` también inicia una instancia en el 3411 con OAuth y Search Console simulados y un esquema temporal por prueba. Verifica la selección, importación, inspección, recuperación tras un fallo y desconexión sin usar la cuenta real.
+- `pnpm test:e2e` requiere una compilación previa y Chrome o Chromium de Playwright. Permite indicar el ejecutable con `CHROME_PATH`. Prueba el panel sin configurar en el puerto 3410. Con `TEST_DATABASE_URL` también inicia una instancia en el 3411 con OAuth, Search Console y Bing Webmaster simulados y un esquema temporal por prueba. Verifica la selección, importación, inspección, recuperación tras un fallo y desconexión sin usar la cuenta real. También valida la comparación en móvil, el orden por posición y el cron de ambos motores.

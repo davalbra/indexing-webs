@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { createHmac, randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { Client } from "pg"
 
@@ -55,6 +56,16 @@ test("el retorno cancelado consume el estado y mantiene privadas las fuentes de 
     "sources",
     "preview",
     "inspect",
+    "performance",
+    "ai-visibility",
+    "sitemap-enable",
+    "sitemap-check",
+    "sitemap-disable",
+    "sitemap-status",
+    "alerts",
+    "alerts-read",
+    "priority",
+    "crawl-report",
     "bing-properties",
     "bing-link",
     "bing-inspect",
@@ -144,6 +155,223 @@ async function engineResponse(page: Page, action: string) {
 }
 
 const bingResponse = (page: Page, action: string) => engineResponse(page, "bing-" + action)
+
+const guide = "https://example.org/guia"
+const mobile = { width: 360, height: 790 }
+async function checkWidth(page: Page) {
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(page.viewportSize()!.width)
+}
+
+async function reviewGuide(page: Page, baseURL: string) {
+  await openProperty(page, baseURL)
+  await page.getByRole("button", { name: "Añadir y revisar (1)" }).click()
+  await expect(page.getByText(/^Última revisión /)).toBeVisible()
+}
+
+test("filtra oportunidades por consulta y página y separa las métricas de IA", async ({ page, baseURL }) => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true })
+  await reviewGuide(page, baseURL!)
+  await button("Rendimiento").click()
+  await button("Consultar rendimiento").click()
+  const report = page.getByRole("region", { name: "Rendimiento en Google" })
+  await expect(report.getByRole("columnheader", { name: "Posición media" })).toBeVisible()
+  const clicked = report.getByRole("row").filter({ hasText: "guía de ejemplo" })
+  await expect(clicked).toContainText("Sube 2")
+  await button("Sin clics").click()
+  await expect(clicked).toHaveCount(0)
+  await expect(report.getByRole("row").filter({ hasText: "otra guía" })).toContainText("11")
+  await button("Páginas").click()
+  const other = "https://example.org/otra"
+  const detail = button("Ver consultas de " + other)
+  await expect(detail).toBeVisible()
+  await expect(button("Ver consultas de " + guide)).toHaveCount(0)
+
+  await page.setViewportSize(mobile)
+  await expect(report.getByRole("row").filter({ has: detail })).toContainText("Posición media")
+  await checkWidth(page)
+  const query = engineResponse(page, "performance")
+  await detail.click()
+  expect(await query).toEqual({ siteId: 1, page: other })
+  await expect(report.getByText("consulta específica de otra")).toBeVisible()
+  await button("Volver a todas las páginas").click()
+  await expect(button("Sin clics")).toHaveAttribute("aria-pressed", "true")
+  await expect(detail).toBeVisible()
+
+  await button("Visibilidad IA").click()
+  const response = page.waitForResponse("**/api/ai-visibility")
+  await button("Consultar visibilidad en IA").click()
+  const data = await (await response).json()
+  expect(data.current.total).toEqual({ clicks: 2, impressions: 25, ctr: 0.08 })
+  expect(data.previous.total.impressions).toBe(10)
+  expect(JSON.stringify(data)).not.toContain('"position"')
+  const ai = page.getByRole("region", { name: "Visibilidad en IA de Google" })
+  await expect(ai.getByRole("link", { name: guide })).toHaveAttribute("href", guide)
+  await expect(ai.getByText("Posición media", { exact: true })).toHaveCount(0)
+  const days = ai.getByRole("group", { name: "Actividad diaria en IA" })
+  await expect(days.getByRole("button")).toHaveCount(28)
+  await expect(days.getByRole("button", { name: /25 impresiones · 2 clics/ })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  )
+  const selectedDay = days.getByRole("button", { pressed: true })
+  const initialDay = await selectedDay.getAttribute("aria-label")
+  await selectedDay.press("ArrowLeft")
+  await expect(selectedDay).not.toHaveAttribute("aria-label", initialDay!)
+  await selectedDay.press("ArrowRight")
+  await expect(selectedDay).toHaveAttribute("aria-label", initialDay!)
+  await checkWidth(page)
+  await button("Rendimiento").click()
+  await expect(button("Consultar rendimiento")).toBeVisible()
+  await button("Visibilidad IA").click()
+  await expect(button("Consultar visibilidad en IA")).toBeVisible()
+  await expect(days).toHaveCount(0)
+})
+
+test("guarda y quita una prioridad sin solicitar otra inspección", async ({ page, baseURL }) => {
+  await reviewGuide(page, baseURL!)
+  const button = (name: string) => page.getByRole("button", { name, exact: true })
+  const detail = button("Ver detalle de " + guide)
+  await button("URLs").click()
+  await detail.click()
+  const add = button("Priorizar en Google")
+  const remove = button("Quitar prioridad")
+  await add.click()
+  await expect(remove).toHaveAttribute("aria-pressed", "true")
+  await page.keyboard.press("Escape")
+  await page.setViewportSize(mobile)
+  await page.reload()
+  const title = page.getByText(/Prioridades para Google · 1 de/)
+  await expect(title).toBeVisible()
+  const link = page.getByRole("link", { name: "Inspeccionar " + guide + " en Search Console" })
+  await expect(link).toHaveAttribute("href", /^https:\/\/search\.google\.com\/search-console\//)
+  await checkWidth(page)
+  await page
+    .getByRole("listitem")
+    .filter({ has: link })
+    .getByRole("button", { name: "Ver detalle de " + guide })
+    .click()
+  await remove.click()
+  await expect(add).toHaveAttribute("aria-pressed", "false")
+  await page.keyboard.press("Escape")
+  await expect(title).toHaveCount(0)
+  expect((await db.query("SELECT priority_at FROM pages")).rows).toEqual([{ priority_at: null }])
+  expect((await db.query("SELECT 1 FROM inspections")).rowCount).toBe(1)
+})
+
+test("conserva la lectura de una alerta incluso si la página volvió al índice", async ({ page, baseURL }) => {
+  await reviewGuide(page, baseURL!)
+  // La URL recién revisada ya había sufrido una pérdida durante el día anterior.
+  await db.query(`INSERT INTO inspections(page_id,checked_at,status,previous,detail)
+    SELECT id,now()-interval '1 day','excluded','indexed','{"coverageState":"Página con noindex"}'
+    FROM pages`)
+  await page.reload()
+  await expect(page.getByRole("button", { name: "Ver alertas", exact: true })).toBeVisible()
+  await page.getByRole("button", { name: "Alertas, 1 sin leer" }).click()
+  await expect(page.getByText("Volvió al índice")).toBeVisible()
+  const unread = page.getByRole("checkbox", { name: "Solo no leídas" })
+  await unread.check()
+  await expect(page.getByText("Página con noindex")).toBeVisible()
+  await page.setViewportSize(mobile)
+  await checkWidth(page)
+  await page.getByRole("button", { name: "Marcar como leída" }).click()
+  await expect(page.getByText("No tienes alertas sin leer.")).toBeVisible()
+  await page.reload()
+  await page.getByRole("button", { name: "Alertas", exact: true }).click()
+  await expect(unread).not.toBeChecked()
+  await expect(page.getByRole("listitem").filter({ hasText: guide })).toContainText("Leída")
+})
+
+test("el cron sincroniza el sitemap antes de inspeccionar y respeta la desactivación", async ({
+  page,
+  baseURL,
+}) => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true })
+  const settings = page.locator("#sitemap-settings")
+  const url = "https://example.org/diario.xml?lote=" + randomUUID()
+  const newDay = () => db.query("UPDATE sitemap_sync SET attempted_at=now()-interval '1 day'")
+  const cron = async () => {
+    const response = await page.request.get("/api/cron", {
+      headers: { authorization: "Bearer " + process.env.INDEXA_E2E_CRON },
+    })
+    expect(response.status()).toBe(200)
+    return response.json()
+  }
+  await openProperty(page, baseURL!)
+  await page.getByRole("checkbox", { name: /Revisar al añadir/ }).uncheck()
+  await button("Añadir al monitor (1)").click()
+  await expect(button("Revisar pendientes")).toBeEnabled()
+  await button("Configuración").click()
+  await settings.getByLabel("URL del sitemap").fill(url)
+  await button("Activar y sincronizar").click()
+  await expect(settings.getByRole("status")).toContainText("URLs encontradas · 2 · Añadidas · 1")
+  await expect(button("Sincronizar ahora")).toBeEnabled()
+  await newDay()
+  expect(await cron()).toMatchObject({
+    sitemaps: { attempted: 1, added: 1, failed: 0 },
+    checked: 3,
+    errors: 0,
+  })
+  expect(await cron()).not.toHaveProperty("sitemaps")
+  await page.reload()
+  await button("URLs").click()
+  await expect(page.getByRole("row").filter({ hasText: "/nueva" })).toContainText("Indexada")
+  await page.setViewportSize(mobile)
+  await button("Configuración").click()
+  await expect(settings.getByRole("status")).toContainText("URLs encontradas · 3 · Añadidas · 1")
+  await checkWidth(page)
+  await button("Sincronizar ahora").click()
+  await expect(settings.getByRole("status")).toContainText("URLs encontradas · 3 · Añadidas · 0")
+  await button("Desactivar sincronización").click()
+  await expect(button("Activar y sincronizar")).toBeEnabled()
+  await expect(settings.getByLabel("URL del sitemap")).toHaveValue(url)
+  await newDay()
+  expect(await cron()).not.toHaveProperty("sitemaps")
+  expect((await db.query("SELECT 1 FROM pages")).rowCount).toBe(3)
+})
+
+test("Rastreo separa la fecha de Google de los accesos firmados y descarta duplicados", async ({
+  page,
+  request,
+  baseURL,
+}) => {
+  await reviewGuide(page, baseURL!)
+  const secret = "test-crawler-secret-".repeat(3)
+  const data = JSON.stringify({
+    host: "example.org",
+    path: "/guia",
+    bot: "GPTBot",
+    timestamp: Math.floor(Date.now() / 1000),
+  })
+  const send = (body: string, signature = createHmac("sha256", secret).update(body).digest("hex")) =>
+    request.post("/api/crawlers", {
+      data: body,
+      headers: { "content-type": "application/json", "x-crawler-signature": signature },
+    })
+  expect((await send(data, "0".repeat(64))).status()).toBe(401)
+  expect((await send(data.replace("/guia", "/guia?dato=privado"))).status()).toBe(400)
+  expect((await send(data)).status()).toBe(204)
+  expect((await send(data)).status()).toBe(204)
+  const response = page.waitForResponse("**/api/crawl-report")
+  await page.getByRole("button", { name: "Rastreo", exact: true }).click()
+  const report = await response
+  expect(await report.text()).not.toContain(secret)
+  expect(await report.json()).toMatchObject({
+    host: "example.org",
+    google: { pages: 1, recent: [{ url: guide }] },
+    bing: null,
+    agents: [{ bot: "GPTBot", events: 1, pages: 1, recent: [{ url: guide, events: 1 }] }],
+  })
+  const region = page.getByRole("region", { name: "Rastreadores" })
+  const agent = region.locator("details").filter({ hasText: "GPTBot" })
+  await expect(agent.locator("summary")).toContainText("1 registro · 1 URL")
+  await page.setViewportSize(mobile)
+  await checkWidth(page)
+  await agent.getByRole("button", { name: "Ver detalle de " + guide }).click()
+  await expect(page.getByRole("dialog")).toContainText("Último rastreo")
+  expect(await page.content()).not.toContain(secret)
+})
 
 test("vincula, revisa y desvincula Bing con la clave del servidor sin alterar Google", async ({
   page,

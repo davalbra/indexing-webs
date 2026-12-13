@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { Pool, PoolClient } from "pg"
 import type { Report } from "../shared/model.ts"
 import type { InspectionEngine } from "./engine.ts"
-import { snapshot } from "./snapshot.ts"
+import { recordInspections } from "./inspections.ts"
 
 type Options = {
   siteId?: number
@@ -24,7 +24,6 @@ const stores = {
     sites: "sites",
     pages: "pages",
     usage: "usage_log",
-    inspections: "inspections",
     scope: "true",
     enabled: "s.enabled",
     url: "url",
@@ -33,7 +32,6 @@ const stores = {
     sites: "engine_sites",
     pages: "engine_pages",
     usage: "engine_usage_log",
-    inspections: "engine_inspections",
     scope: "s.engine = 'bing' AND s.linked",
     enabled: "(SELECT enabled FROM sites WHERE id=s.site_id)",
     url: "(SELECT url FROM pages WHERE id = p.page_id)",
@@ -119,43 +117,6 @@ async function reserve(
   }
 }
 
-// Un veredicto incierto no rompe la secuencia de estados definitivos.
-// Si falla la petición solo cambia last_error, sin inspección ni alerta nueva.
-async function save(
-  pool: Pool,
-  store: Store,
-  siteId: number,
-  results: Awaited<ReturnType<typeof inspect>>[],
-) {
-  const { rows } = await pool.query<{ changes: number }>(
-    `
-    WITH results AS (
-      SELECT r.*, CASE WHEN p.status IN ('indexed','excluded') THEN p.status ELSE (
-        SELECT status FROM ${store.inspections} WHERE page_id = p.id AND status IN ('indexed','excluded')
-        ORDER BY checked_at DESC, id DESC LIMIT 1
-      ) END AS definitive
-      FROM jsonb_to_recordset($2) AS r(id int, status text, detail jsonb, error text)
-      JOIN ${store.pages} p ON p.id = r.id WHERE p.site_id = $1
-    ), recorded AS (
-      INSERT INTO ${store.inspections} (page_id, status, detail, previous)
-      SELECT id, status, detail,
-        CASE WHEN status IN ('indexed','excluded') AND status <> definitive THEN definitive END
-      FROM results WHERE error IS NULL
-      RETURNING previous
-    ), updated AS (
-      UPDATE ${store.pages} p SET last_error = r.error,
-        status = coalesce(r.status, p.status), detail = coalesce(r.detail, p.detail),
-        checked_at = CASE WHEN r.error IS NULL THEN now() ELSE p.checked_at END
-      FROM results r WHERE p.id = r.id
-    )
-    SELECT count(previous)::int AS changes FROM recorded
-  `,
-    [siteId, JSON.stringify(results)],
-  )
-  if (store === stores.google) await snapshot(pool, siteId)
-  return rows[0].changes
-}
-
 export async function runChecks(pool: Pool, engine: InspectionEngine, opts: Options): Promise<Report> {
   const { limits } = engine
   const store = stores[engine.provider]
@@ -233,7 +194,7 @@ export async function runChecks(pool: Pool, engine: InspectionEngine, opts: Opti
       attemptsLeft -= pages.length
       const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()))
       const results = await Promise.all(pages.map((page) => inspect(engine, owner.property, page, signal)))
-      summary.changes += await save(pool, store, site.id, results)
+      summary.changes += await recordInspections(pool, engine.provider, site.id, results)
       const failures = results.filter((result) => "error" in result)
       summary.errors += failures.length
       summary.checked += results.length - failures.length

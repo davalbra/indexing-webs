@@ -52,6 +52,7 @@ test("el retorno cancelado consume el estado y mantiene privadas las fuentes de 
   const repeated = await request.get(callback.href, { maxRedirects: 0 })
   expect(repeated.headers().location).toBe(baseURL + "/?google=expired")
   for (const action of [
+    "sites",
     "properties",
     "sources",
     "preview",
@@ -169,6 +170,88 @@ async function reviewGuide(page: Page, baseURL: string) {
   await page.getByRole("button", { name: "Añadir y revisar (1)" }).click()
   await expect(page.getByText(/^Última revisión /)).toBeVisible()
 }
+
+test("el selector muestra propiedades añadidas con el panel abierto", async ({ page, baseURL }) => {
+  await reviewGuide(page, baseURL!)
+  const selector = page.getByRole("button", { name: /^Elegir propiedad, actual / })
+  await expect(selector).toBeEnabled()
+  await expect(page.getByRole("button", { name: "Ver detalle de " + guide })).toBeVisible()
+  await db.query("INSERT INTO sites (property, enabled) VALUES ('sc-domain:otro.example', false)")
+  await db.query("INSERT INTO pages (site_id, url) VALUES (2, 'https://otro.example/')")
+
+  const calls: string[] = []
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith("/api/")) calls.push(path)
+  })
+  await selector.click()
+  const added = page.getByRole("menuitem", { name: /otro\.example/ })
+  await expect(added).toBeVisible()
+  expect(calls).toEqual(["/api/sites"])
+  await added.click()
+  await expect(page).toHaveURL(baseURL + "/?site=2")
+  await expect(selector).toHaveAccessibleName("Elegir propiedad, actual otro.example")
+  await expect(page.getByText("En pausa", { exact: true }).first()).toBeVisible()
+  await expect(page.getByRole("button", { name: /Pendientes 1/ })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Ver detalle de https://otro.example/" })).toBeVisible()
+})
+
+test("conserva la lista si falla y la vuelve a consultar al reabrir en móvil", async ({ page, baseURL }) => {
+  await page.setViewportSize(mobile)
+  await reviewGuide(page, baseURL!)
+  const selector = page.getByRole("button", { name: /^Elegir propiedad, actual / })
+  await page.route("**/api/sites", (route) => route.abort("failed"), { times: 1 })
+  await selector.click()
+  const error = page.getByText(/Se muestra la última lista disponible/)
+  await expect(error).toBeVisible()
+  await expect(page.getByRole("menuitem", { name: /example\.org/ })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await db.query(
+    "INSERT INTO sites (property) SELECT 'sc-domain:sitio' || n || '.example' FROM generate_series(1, 4) n",
+  )
+
+  const response = page.waitForResponse("**/api/sites")
+  await selector.click()
+  expect((await response).headers()["cache-control"]).toContain("no-store")
+  await expect(page.getByRole("menuitem", { name: /sitio4\.example/ })).toBeVisible()
+  await expect(page.getByRole("menuitem")).toHaveCount(6)
+  await expect(error).toHaveCount(0)
+  await checkWidth(page)
+  await page.keyboard.press("Escape")
+  await expect(selector).toHaveAccessibleName(/example\.org/)
+})
+
+test("una respuesta atrasada del selector no sustituye la propiedad elegida", async ({ page, baseURL }) => {
+  await reviewGuide(page, baseURL!)
+  await db.query("INSERT INTO sites (property) VALUES ('sc-domain:segundo.example')")
+  await db.query("INSERT INTO pages (site_id, url) VALUES (2, 'https://segundo.example/')")
+  await page.reload()
+  const selector = page.getByRole("button", { name: /^Elegir propiedad, actual / })
+  const delayed = Promise.withResolvers<void>()
+  await page.route(
+    "**/api/sites",
+    async (route) => {
+      await delayed.promise
+      await route.fulfill({ json: { sites: [] } })
+    },
+    { times: 1 },
+  )
+  const request = page.waitForRequest("**/api/sites")
+  await selector.click()
+  await request
+  try {
+    await page.getByRole("menuitem", { name: /segundo\.example/ }).click()
+    await expect(page).toHaveURL(baseURL + "/?site=2")
+  } finally {
+    delayed.resolve()
+  }
+  await expect(selector).toHaveAccessibleName(/segundo\.example/)
+  await expect(page.getByRole("button", { name: "Ver detalle de https://segundo.example/" })).toBeVisible()
+  await page.route("**/api/sites", (route) => route.abort("failed"), { times: 1 })
+  await selector.click()
+  await expect(page.getByText(/Se muestra la última lista disponible/)).toBeVisible()
+  await expect(page.getByRole("menuitem", { name: /segundo\.example/ })).toBeVisible()
+})
 
 test("filtra oportunidades por consulta y página y separa las métricas de IA", async ({ page, baseURL }) => {
   const button = (name: string) => page.getByRole("button", { name, exact: true })

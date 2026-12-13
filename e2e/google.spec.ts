@@ -63,6 +63,10 @@ test("el retorno cancelado consume el estado y mantiene privadas las fuentes de 
     "yandex-link",
     "yandex-inspect",
     "yandex-unlink",
+    "brave-check",
+    "indexnow-enable",
+    "indexnow-check",
+    "indexnow-disable",
   ]) {
     const response = await request.post("/api/" + action, { headers, data: { siteId: 1 } })
     expect(response.status()).toBe(401)
@@ -131,7 +135,7 @@ async function engineResponse(page: Page, action: string) {
   expect(response.status()).toBe(200)
   const body = await response.text()
   const headers = JSON.stringify(await response.request().allHeaders())
-  for (const secret of [bingKey, yandexToken]) {
+  for (const secret of [bingKey, yandexToken, "test-indexnow-proof", "test-brave-server-token"]) {
     expect(body).not.toContain(secret)
     expect(headers).not.toContain(secret)
     expect(response.request().postData()).not.toContain(secret)
@@ -473,4 +477,157 @@ test("si Google rechaza la inspección se puede renovar el acceso en la misma pr
   await page.getByRole("button", { name: "Revisar pendientes" }).click()
   await expect(page.getByRole("row").filter({ hasText: "/otra" })).toContainText("Indexada")
   await expect(page.getByText("Revisión pendiente", { exact: true })).toHaveCount(0)
+})
+
+test("Brave muestra solo las URLs en seguimiento y consulta únicamente al enviar el formulario", async ({
+  page,
+  baseURL,
+}) => {
+  const token = "test-brave-server-token"
+  let checks = 0
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/brave-check") checks++
+  })
+  await openProperty(page, baseURL!)
+  await page.getByRole("checkbox", { name: /Revisar al añadir/ }).uncheck()
+  const summary = page.waitForResponse("**/api/summary")
+  await page.getByRole("button", { name: "Añadir al monitor (1)" }).click()
+  expect(await (await summary).text()).not.toContain(token)
+  const region = page.getByRole("region", { name: "Brave Search" })
+  const query = region.getByRole("textbox", { name: "Frase para buscar en Brave" })
+  const submit = region.getByRole("button", { name: "Buscar · 1 consulta" })
+  await expect(submit).toBeDisabled()
+  await query.fill("guía de ejemplo")
+  expect(checks).toBe(0)
+  const response = page.waitForResponse("**/api/brave-check")
+  await submit.click()
+  const result = await response
+  expect(result.status()).toBe(200)
+  expect(result.request().method()).toBe("POST")
+  expect(result.request().postDataJSON()).toEqual({ siteId: 1, query: "guía de ejemplo" })
+  expect(JSON.stringify(await result.request().allHeaders())).not.toContain(token)
+  expect(await result.json()).toEqual({
+    examined: 3,
+    matches: [{ position: 3, url: "https://example.org/guia" }],
+  })
+  await expect(region.getByRole("listitem")).toContainText("#3")
+  await expect(region.getByRole("listitem")).toContainText("https://example.org/guia")
+  await expect(region.getByRole("status")).toContainText("Resultados web revisados: 3")
+  expect(checks).toBe(1)
+
+  await query.fill("otra búsqueda")
+  await expect(region.getByRole("listitem")).toHaveCount(0)
+  await query.press("Enter")
+  await expect(region.getByRole("status")).toContainText("Ninguna de tus URLs apareció")
+  await expect(region.getByRole("status")).toContainText("no significa que Brave la haya excluido")
+  expect(checks).toBe(2)
+
+  await query.fill("límite")
+  const failure = page.waitForResponse("**/api/brave-check")
+  await submit.click()
+  expect(await (await failure).text()).not.toContain(token)
+  await expect(region.getByRole("alert")).toContainText("Brave Search ha limitado las consultas")
+  await expect(submit).toBeEnabled()
+  await page.getByRole("button", { name: "URLs", exact: true }).click()
+  await page.getByRole("button", { name: "Resumen", exact: true }).click()
+  await expect(query).toHaveValue("")
+  await expect(region.getByRole("alert")).toHaveCount(0)
+  expect(await page.content()).not.toContain(token)
+  await expect(page).toHaveURL(baseURL + "/?site=1")
+  expect(checks).toBe(3)
+  expect((await db.query("SELECT status FROM pages")).rows).toEqual([{ status: "pending" }])
+  expect((await db.query("SELECT 1 FROM usage_log")).rowCount).toBe(0)
+})
+
+test("sin clave de Brave ofrece la búsqueda pública y configuración privada", async ({ page, baseURL }) => {
+  await page.route("**/api/summary", async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    await route.fulfill({ response, json: { ...data, braveConfigured: false } })
+  })
+  await openProperty(page, baseURL!)
+  await page.getByRole("checkbox", { name: /Revisar al añadir/ }).uncheck()
+  await page.getByRole("button", { name: "Añadir al monitor (1)" }).click()
+  await page.setViewportSize({ width: 360, height: 790 })
+  const region = page.getByRole("region", { name: "Brave Search" })
+  await expect(region.getByRole("link", { name: "Buscar en Brave" })).toHaveAttribute(
+    "href",
+    "https://search.brave.com/search?q=site%3Aexample.org",
+  )
+  await expect(region.getByRole("textbox")).toHaveCount(0)
+  await region.getByRole("button", { name: "Configurar Brave" }).click()
+  const settings = page.locator("#brave-settings")
+  await expect(settings).toBeInViewport()
+  await expect(settings).toContainText("BRAVE_SEARCH_API_KEY")
+  await expect(settings.getByRole("link", { name: "Brave Search API" })).toHaveAttribute(
+    "href",
+    "https://api-dashboard.search.brave.com/",
+  )
+  await expect(settings.locator("input")).toHaveCount(0)
+})
+
+test("IndexNow crea la referencia, notifica un cambio por cron y permite pausar en móvil", async ({
+  page,
+  baseURL,
+}) => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true })
+  const confirm = (name: string) => page.getByRole("alertdialog").getByRole("button", { name, exact: true })
+  const region = page.getByRole("region", { name: "IndexNow" })
+  await openProperty(page, baseURL!)
+  await page.getByRole("checkbox", { name: /Revisar al añadir/ }).uncheck()
+  await button("Añadir al monitor (1)").click()
+  await button("Configurar IndexNow").click()
+  await expect(page.locator("#indexnow-settings")).toBeInViewport()
+  await button("Activar IndexNow").click()
+  await confirm("Cancelar").click()
+  expect((await db.query("SELECT 1 FROM engine_sites")).rowCount).toBe(0)
+  await button("Activar IndexNow").click()
+  const enable = engineResponse(page, "indexnow-enable")
+  await confirm("Activar").click()
+  expect(await enable).toEqual({ siteId: 1 })
+  await expect(button("Pausar IndexNow")).toBeEnabled()
+  await button("Resumen").click()
+  await expect(region).toContainText("1 URL")
+  await expect(region).toContainText("Aún no se han enviado")
+  const cron = async () => {
+    const response = await page.request.get("/api/cron", {
+      headers: { authorization: "Bearer " + process.env.INDEXA_E2E_CRON },
+    })
+    expect(response.status()).toBe(200)
+    expect(await response.text()).not.toContain("test-indexnow-proof")
+    return (await response.json()).indexNow
+  }
+  expect(await cron()).toBeUndefined()
+  await db.query(`UPDATE engine_sites SET stats_attempted_at=now()-interval '1 day',
+    index_stats=jsonb_set(index_stats, ARRAY['hashes','https://example.org/guia'], '"anterior"')
+    WHERE engine='indexnow'`)
+  expect(await cron()).toEqual({ checked: 1, baseline: false, skipped: 0, sent: 1, receipt: 202 })
+  expect(await cron()).toBeUndefined()
+  await page.reload()
+  await expect(region).toContainText("clave pendiente de validación")
+  const result = page.waitForResponse("**/api/indexnow-check")
+  const summary = page.waitForResponse("**/api/summary")
+  await button("Comprobar y avisar").click()
+  expect(await (await result).json()).toEqual({
+    checked: 1,
+    baseline: false,
+    skipped: 0,
+    sent: 0,
+    receipt: null,
+  })
+  expect(await (await summary).text()).not.toMatch(/test-indexnow-proof|"hashes"|test-brave-server-token/)
+  await expect(button("Comprobar y avisar")).toBeEnabled()
+  await page.setViewportSize({ width: 360, height: 790 })
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
+  await button("Configurar IndexNow").click()
+  await button("Pausar IndexNow").click()
+  const pause = engineResponse(page, "indexnow-disable")
+  await confirm("Pausar").click()
+  expect(await pause).toEqual({ siteId: 1 })
+  await expect(button("Activar IndexNow")).toBeEnabled()
+  expect((await db.query("SELECT linked FROM engine_sites WHERE engine='indexnow'")).rows).toEqual([
+    { linked: false },
+  ])
+  expect((await db.query("SELECT 1 FROM engine_pages")).rowCount).toBe(0)
+  expect(await page.content()).not.toContain("test-indexnow-proof")
 })

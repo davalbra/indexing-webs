@@ -59,6 +59,10 @@ test("el retorno cancelado consume el estado y mantiene privadas las fuentes de 
     "bing-link",
     "bing-inspect",
     "bing-unlink",
+    "yandex-properties",
+    "yandex-link",
+    "yandex-inspect",
+    "yandex-unlink",
   ]) {
     const response = await request.post("/api/" + action, { headers, data: { siteId: 1 } })
     expect(response.status()).toBe(401)
@@ -120,14 +124,22 @@ test("conecta Google, importa y revisa una página y conserva el historial al de
 })
 
 const bingKey = "a".repeat(32)
+const yandexToken = "test-yandex-server-token"
 
-async function bingResponse(page: Page, action: string) {
-  const response = await page.waitForResponse("**/api/bing-" + action)
+async function engineResponse(page: Page, action: string) {
+  const response = await page.waitForResponse("**/api/" + action)
   expect(response.status()).toBe(200)
-  expect(await response.text()).not.toContain(bingKey)
-  expect(response.request().postData()).not.toContain(bingKey)
+  const body = await response.text()
+  const headers = JSON.stringify(await response.request().allHeaders())
+  for (const secret of [bingKey, yandexToken]) {
+    expect(body).not.toContain(secret)
+    expect(headers).not.toContain(secret)
+    expect(response.request().postData()).not.toContain(secret)
+  }
   return response.request().postDataJSON()
 }
+
+const bingResponse = (page: Page, action: string) => engineResponse(page, "bing-" + action)
 
 test("vincula, revisa y desvincula Bing con la clave del servidor sin alterar Google", async ({
   page,
@@ -206,6 +218,114 @@ test("vincula, revisa y desvincula Bing con la clave del servidor sin alterar Go
   expect((await db.query("SELECT status FROM inspections")).rows).toEqual([{ status: "indexed" }])
 })
 
+test("la guía de Yandex prepara el enlace OAuth sin pedir el token en el panel", async ({
+  page,
+  baseURL,
+}) => {
+  await page.route("**/api/summary", async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    await route.fulfill({ response, json: { ...data, yandex: { configured: false, site: null } } })
+  })
+  await openProperty(page, baseURL!)
+  await page.getByRole("checkbox", { name: /Revisar al añadir/ }).uncheck()
+  await page.getByRole("button", { name: "Añadir al monitor (1)" }).click()
+  await page.setViewportSize({ width: 360, height: 790 })
+  await page.getByRole("button", { name: "Configurar Yandex" }).click()
+  const guide = page.getByText("Cómo obtener el token de Yandex")
+  await expect(guide).toBeInViewport()
+  await guide.click()
+  const id = page.getByRole("textbox", { name: "Client ID público de Yandex" })
+  await id.fill("id&redirect_uri=otro")
+  await expect(page.getByRole("button", { name: "Autorizar en Yandex" })).toBeDisabled()
+  await id.fill("b".repeat(32))
+  const link = page.getByRole("link", { name: "Autorizar en Yandex" })
+  const auth = new URL((await link.getAttribute("href"))!)
+  expect(auth.origin + auth.pathname).toBe("https://oauth.yandex.ru/authorize")
+  expect(auth.searchParams.get("client_id")).toBe("b".repeat(32))
+  expect(auth.searchParams.get("response_type")).toBe("token")
+  expect(auth.searchParams.get("redirect_uri")).toBe("https://oauth.yandex.ru/verification_code")
+  await expect(page.getByRole("textbox", { name: /token/i })).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
+})
+
+test("vincula Yandex, sincroniza todas las URLs y desvincula sin exponer el token", async ({
+  page,
+  baseURL,
+}) => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true })
+  const property = "https://example.org/"
+  const summary = async () => {
+    const response = await page.request.post("/api/summary", {
+      headers: { origin: baseURL! },
+      data: { siteId: 1 },
+    })
+    expect(response.status()).toBe(200)
+    expect(await response.text()).not.toContain(yandexToken)
+    return (await response.json()).yandex
+  }
+  await openProperty(page, baseURL!)
+  await page.getByRole("checkbox", { name: /example\.org\/otra/ }).check()
+  await page.getByRole("checkbox", { name: /Revisar al añadir/ }).uncheck()
+  await button("Añadir al monitor (2)").click()
+  await expect(button("Revisar pendientes")).toBeEnabled()
+  const properties = engineResponse(page, "yandex-properties")
+  await button("Configuración").click()
+  expect(await properties).toEqual({ siteId: 1 })
+  await expect(page.getByRole("combobox", { name: "Propiedad de Yandex", exact: true })).toContainText(
+    property,
+  )
+  expect(await page.content()).not.toContain(yandexToken)
+  const link = engineResponse(page, "yandex-link")
+  await button("Vincular Yandex").click()
+  expect(await link).toEqual({ siteId: 1, property })
+  await expect(button("Desvincular Yandex")).toBeVisible()
+  await button("Resumen").click()
+  const inspect = engineResponse(page, "yandex-inspect")
+  await button("Revisar en Yandex").click()
+  expect(await inspect).toEqual({ siteId: 1 })
+  await expect(page.getByText("En la búsqueda de Yandex").first()).toBeVisible()
+  expect(await summary()).toMatchObject({
+    configured: true,
+    site: { property, eligible: 2, indexed: 1, excluded: 1, unknown: 0, pending: 0 },
+  })
+  await button("URLs").click()
+  await expect(page.getByRole("columnheader", { name: "Yandex", exact: true })).toBeVisible()
+  const filter = page.getByRole("combobox", { name: "Filtrar por estado de Yandex" })
+  await filter.click()
+  await page.getByRole("option", { name: "Yandex · Sin indexar", exact: true }).click()
+  const details = button("Ver detalle de https://example.org/otra")
+  await expect(details).toBeVisible()
+  await expect(button("Ver detalle de https://example.org/guia")).toHaveCount(0)
+  await page.setViewportSize({ width: 375, height: 800 })
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  await expect(page.getByRole("row").filter({ has: details })).toContainText("Yandex · Sin indexar")
+  await details.click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog).toContainText("URL bloqueada por robots.txt")
+  await dialog.getByText("Historial de Yandex").click()
+  await expect(dialog.getByText("URL bloqueada por robots.txt", { exact: true })).toHaveCount(2)
+  await page.keyboard.press("Escape")
+  await button("Limpiar filtros").click()
+  await expect(button("Ver detalle de https://example.org/guia")).toBeVisible()
+  await page.setViewportSize({ width: 1280, height: 920 })
+  expect(await page.content()).not.toContain(yandexToken)
+  await button("Configuración").click()
+  await button("Desvincular Yandex").click()
+  const unlink = engineResponse(page, "yandex-unlink")
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: /Desvincular/ })
+    .click()
+  expect(await unlink).toEqual({ siteId: 1 })
+  await expect(button("Vincular Yandex")).toBeEnabled()
+  expect(await summary()).toMatchObject({ configured: true, site: null })
+  expect((await db.query("SELECT status FROM pages")).rows).toEqual([
+    { status: "pending" },
+    { status: "pending" },
+  ])
+})
+
 test("el cron comparte el horario y conserva la cuota y el historial de cada motor", async ({
   page,
   baseURL,
@@ -228,11 +348,21 @@ test("el cron comparte el horario y conserva la cuota y el historial de cada mot
     properties: [{ property, eligible: 1, inUse: false }],
   })
   await post("bing-link", { property })
+  expect(await post("yandex-properties", {})).toMatchObject({
+    properties: [{ property, eligible: 1, inUse: false }],
+  })
+  await post("yandex-link", { property })
   await post("schedule", { enabled: false })
   const run = async (checked: number) => {
     const result = await page.request.get("/api/cron", { headers })
     expect(result.status()).toBe(200)
-    expect(await result.json()).toMatchObject({ checked, errors: 0, bing: { checked, errors: 0 } })
+    expect(await result.text()).not.toContain(yandexToken)
+    expect(await result.json()).toMatchObject({
+      checked,
+      errors: 0,
+      bing: { checked, errors: 0 },
+      yandex: { checked, errors: 0, changes: 0, remaining: 0 },
+    })
   }
   await run(0)
   await post("schedule", { enabled: true })
@@ -240,14 +370,33 @@ test("el cron comparte el horario y conserva la cuota y el historial de cada mot
   await run(0)
   const summary = await post("summary", {})
   expect(JSON.stringify(summary)).not.toContain(bingKey)
+  expect(JSON.stringify(summary)).not.toContain(yandexToken)
   expect(summary).toMatchObject({
     used: 1,
     counts: { indexed: 1 },
     bing: { site: { eligible: 1, crawled: 1, used: 1, index: { inIndex: 17 } } },
+    yandex: { configured: true, site: { property, eligible: 1, indexed: 1, pending: 0 } },
   })
+  await page.reload()
+  await expect(page.getByRole("columnheader", { name: "Bing", exact: true })).toBeVisible()
+  await expect(page.getByRole("columnheader", { name: "Yandex", exact: true })).toBeVisible()
+  await page.setViewportSize({ width: 360, height: 790 })
+  const row = page.getByRole("row").filter({ hasText: "guia" })
+  await expect(row).toContainText("Bing · Rastreada")
+  await expect(row).toContainText("Yandex · Indexada")
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
   await post("disconnect", {})
   expect((await page.request.get("/api/cron", { headers })).status()).toBe(503)
-  expect((await db.query("SELECT status FROM engine_inspections")).rows).toEqual([{ status: "unknown" }])
+  const history = await db.query(`
+    SELECT s.engine, i.status FROM engine_inspections i
+    JOIN engine_pages p ON p.id = i.page_id
+    JOIN engine_sites s ON s.id = p.site_id
+    ORDER BY s.engine
+  `)
+  expect(history.rows).toEqual([
+    { engine: "bing", status: "unknown" },
+    { engine: "yandex", status: "indexed" },
+  ])
   expect((await db.query("SELECT status FROM inspections")).rows).toEqual([{ status: "indexed" }])
 })
 

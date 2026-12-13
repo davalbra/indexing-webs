@@ -7,7 +7,7 @@ import { YandexError } from "@/server/yandex"
 import { BraveError } from "@/server/brave"
 import { IndexNowError } from "@/server/indexnow"
 import { cookieOptions, oauthName, session, sessionName } from "@/server/session"
-import { connection, database, summary } from "@/server/database"
+import { connection, database, listStoredSites, summary } from "@/server/database"
 import { siteAction } from "@/server/site-actions"
 import { SitemapError } from "@/server/sitemap"
 import { maxRequestBytes } from "@/shared/model"
@@ -68,6 +68,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       jar.delete(oauthName)
       return json({ done: true })
     }
+    if (action === "sites") return json({ sites: await listStoredSites(db) })
     if (action === "summary") return json(await summary(db, data.siteId ? integer(data.siteId) : undefined))
     if (action === "properties" || action === "add-site") {
       const properties = await (await connection(db)).listSites()

@@ -3,6 +3,8 @@ export type Inspection = {
   coverageState: string
   lastCrawlTime?: string
   discoveryTime?: string
+  yandexSource?: "important" | "sample"
+  searchDate?: string
   httpStatus?: number
   robotsTxtState?: string
   indexingState?: string
@@ -17,7 +19,7 @@ export type Inspection = {
 export type Status = "indexed" | "excluded" | "pending" | "unknown"
 export type Counts = Record<Status, number>
 export type Site = { id: number; property: string; enabled: boolean; lastError: string | null }
-export type BingChoice = { property: string; eligible: number; inUse: boolean }
+export type EngineChoice = { property: string; eligible: number; inUse: boolean }
 export type BingPerformance = {
   date: string
   position: number | null
@@ -44,6 +46,21 @@ export type BingPage = {
   error: string | null
   performance: BingPerformance | null
 }
+export type YandexSite = Counts & {
+  property: string
+  eligible: number
+  lastCheck: string | null
+  lastError: string | null
+  statsError: string | null
+  totals: { searchable: number; excluded: number } | null
+  totalsAt: string | null
+}
+export type YandexPage = {
+  status: Status
+  checkedAt: string | null
+  detail: Inspection | null
+  error: string | null
+}
 export type PageRow = {
   id: number
   url: string
@@ -53,6 +70,7 @@ export type PageRow = {
   coverage: string | null
   error: string | null
   bing: BingPage | null
+  yandex: YandexPage | null
 }
 export type Change = {
   id: number
@@ -68,11 +86,13 @@ export type History = {
   detail: Inspection | null
   entries: { date: string; status: Status; coverage: string }[]
   bingEntries: { date: string; coverage: string }[]
+  yandexEntries: { date: string; status: Status; coverage: string }[]
 }
 export type Summary = {
   sites: Site[]
   site: Site | null
   bing: { configured: boolean; site: BingSite | null }
+  yandex: { configured: boolean; site: YandexSite | null }
   counts: Counts
   exclusions: { coverage: string; count: number }[]
   errors: number
@@ -84,6 +104,7 @@ export type Summary = {
 export type PageQuery = {
   search: string
   order?: "position"
+  yandexStatus?: Status | "outside"
   coverage?: string
   status: Status | "all" | "unconfirmed" | "errors"
   offset: number

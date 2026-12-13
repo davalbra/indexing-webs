@@ -284,10 +284,17 @@ test("vincula Yandex, sincroniza todas las URLs y desvincula sin exponer el toke
   await button("Vincular Yandex").click()
   expect(await link).toEqual({ siteId: 1, property })
   await expect(button("Desvincular Yandex")).toBeVisible()
+  await db.query(`UPDATE engine_sites SET index_stats='{"awaitingData":true}' WHERE engine='yandex'`)
   await button("Resumen").click()
+  await page.reload()
+  const waiting = page.getByRole("status").filter({ hasText: "Yandex está preparando" })
+  await expect(waiting).toContainText("La propiedad ya está verificada")
+  await expect(page.getByText("Informe en preparación", { exact: true })).toBeVisible()
+  await expect(page.getByText("2 pendientes", { exact: true })).toBeVisible()
   const inspect = engineResponse(page, "yandex-inspect")
   await button("Revisar en Yandex").click()
   expect(await inspect).toEqual({ siteId: 1 })
+  await expect(waiting).toHaveCount(0)
   await expect(page.getByText("En la búsqueda de Yandex").first()).toBeVisible()
   expect(await summary()).toMatchObject({
     configured: true,

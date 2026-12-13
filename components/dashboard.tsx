@@ -232,6 +232,8 @@ export function Dashboard({
         .filter(Boolean)
         .join(" · ")
       if (r.message || r.errors) toast.warning(r.message || "Revisión con errores", { description: text })
+      else if (motor === "yandex" && r.awaitingData)
+        toast.info("Yandex está preparando los datos del sitio.", { description: text })
       else
         toast.success(
           motor === "yandex"

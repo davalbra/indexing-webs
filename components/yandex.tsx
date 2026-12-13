@@ -136,6 +136,8 @@ export function YandexOverview({ summary, busy, checking, inspect, configure }: 
       </Card>
     )
   const outside = total(summary.counts) - site.eligible
+  const waiting = configured && site.awaitingData
+  const firstReport = waiting && !site.lastCheck
   const warning = configured
     ? site.lastError || site.statsError
     : "Revisiones en pausa. Falta el token de Yandex en el servidor."
@@ -162,12 +164,16 @@ export function YandexOverview({ summary, busy, checking, inspect, configure }: 
           <div className="grid gap-0.5">
             <span className="text-muted-foreground">En la búsqueda de Yandex</span>
             <strong className="text-2xl font-semibold tracking-tight tabular-nums">
-              {num(site.indexed)}{" "}
+              {firstReport ? "—" : num(site.indexed)}{" "}
               <span className="text-base font-normal text-muted-foreground">de {num(site.eligible)}</span>
             </strong>
             <span className="text-xs text-muted-foreground">
-              {num(site.excluded)} excluidas · {num(site.unknown)} sin veredicto · {num(site.pending)}{" "}
-              pendientes
+              {!firstReport && (
+                <>
+                  {num(site.excluded)} excluidas · {num(site.unknown)} sin veredicto ·{" "}
+                </>
+              )}
+              {num(site.pending)} pendientes
               {outside > 0 && " · " + num(outside) + " fuera del sitio"}
             </span>
           </div>
@@ -179,13 +185,25 @@ export function YandexOverview({ summary, busy, checking, inspect, configure }: 
             <span className="text-xs text-muted-foreground">
               {site.totals
                 ? num(site.totals.excluded) + " excluidas · " + date(site.totalsAt, false)
-                : "Informe sin datos"}
+                : waiting
+                  ? "Informe en preparación"
+                  : "Informe sin datos"}
             </span>
           </div>
-          <p className="self-center text-[13px] leading-relaxed text-muted-foreground">
-            Para ver los motivos de exclusión, añade tus URLs a «Páginas importantes» en <YandexLink />. Las
-            que faltan en la muestra quedan sin veredicto.
-          </p>
+          <div className="self-center text-[13px] leading-relaxed text-muted-foreground">
+            {waiting ? (
+              <p role="status">
+                Yandex está preparando los datos del sitio.{" "}
+                {firstReport ? "La propiedad ya está verificada." : "Se conserva la última revisión."} Puedes
+                volver a consultar más tarde.
+              </p>
+            ) : (
+              <p>
+                Para ver los motivos de exclusión, añade tus URLs a «Páginas importantes» en <YandexLink />.
+                Las que faltan en la muestra quedan sin veredicto.
+              </p>
+            )}
+          </div>
         </div>
         {warning && (
           <p role="alert" className="text-warning-foreground">

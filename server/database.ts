@@ -181,7 +181,7 @@ export async function history(db: Pool, siteId: number, pageId: number): Promise
   return { page, detail, entries: entries.rows, bingEntries, yandexEntries }
 }
 
-async function editPages<T>(db: Pool, siteId: number, edit: (client: PoolClient) => Promise<T>) {
+export async function editPages<T>(db: Pool, siteId: number, edit: (client: PoolClient) => Promise<T>) {
   const client = await db.connect()
   try {
     await client.query("BEGIN")
@@ -221,8 +221,16 @@ export async function importPages(db: Pool, site: Site, inputs: string[]) {
 
 export async function removePage(db: Pool, siteId: number, pageId: number) {
   return editPages(db, siteId, async (client) => {
-    const { rowCount } = await client.query("DELETE FROM pages WHERE site_id=$1 AND id=$2", [siteId, pageId])
-    if (!rowCount) throw new InputError("La URL ya no está en el monitor.")
+    const { rows } = await client.query<{ url: string }>(
+      "DELETE FROM pages WHERE site_id=$1 AND id=$2 RETURNING url",
+      [siteId, pageId],
+    )
+    if (!rows.length) throw new InputError("La URL ya no está en el monitor.")
+    // Una baja manual se respeta incluso si el sitemap publica la URL más adelante.
+    await client.query("INSERT INTO sitemap_seen(site_id,url) VALUES($1,$2) ON CONFLICT DO NOTHING", [
+      siteId,
+      rows[0].url,
+    ])
     return { removed: true }
   })
 }

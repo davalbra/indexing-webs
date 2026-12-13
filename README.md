@@ -17,12 +17,13 @@ Monitor privado de indexación en Google Search Console y de rastreo y rendimien
 | `APP_URL` | Origen exacto del panel, sin ruta ni parámetros. |
 | `ADMIN_EMAIL` | Correo verificado de la única cuenta permitida. La primera conexión vincula su identificador de Google a la base. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Datos del cliente OAuth web. |
-| `APP_SECRET` | Secreto aleatorio para cifrar credenciales y cookies. Al cambiarlo debes volver a autorizar Google y conectar de nuevo Bing. |
+| `BING_WEBMASTER_API_KEY` | Clave opcional de Bing Webmaster Tools. Solo la leen el servidor y el monitor. |
+| `APP_SECRET` | Secreto aleatorio para cifrar el token de Google y las cookies. Al cambiarlo debes volver a autorizar Google. |
 | `CRON_SECRET` | Secreto independiente para autenticar la revisión diaria de Vercel. |
 | `DATABASE_URL` | Conexión agrupada de Neon para la aplicación, con TLS. |
 | `DATABASE_URL_UNPOOLED` | Conexión directa para aplicar el esquema. Solo se necesita en el entorno de migración. |
 
-Genera cada secreto por separado con `openssl rand -hex 32`. Guarda los valores en las variables privadas de Vercel o en `.env.local`. Evita el prefijo `NEXT_PUBLIC_`, los archivos de credenciales en el repositorio y los registros de códigos OAuth. Mantén la misma clave de cifrado en los procesos que compartan una base.
+Genera `APP_SECRET` y `CRON_SECRET` por separado con `openssl rand -hex 32`. Guarda los valores en las variables privadas de Vercel o en `.env.local`. Evita el prefijo `NEXT_PUBLIC_`, los archivos de credenciales en el repositorio y los registros de códigos OAuth. Mantén la misma clave de cifrado en los procesos que compartan una base.
 
 ## Elegir las URLs de una propiedad
 
@@ -35,9 +36,9 @@ La importación es puntual. **Revisar al añadir** intenta inspeccionar hasta 50
 ## Conectar Microsoft Bing
 
 1. Si ya usabas la versión de Google, ejecuta `pnpm db:migrate` con la conexión directa de esa instalación. El esquema adicional conserva el inventario y las inspecciones de Google. En una instalación nueva basta con la migración del paso 3.
-2. En [Bing Webmaster Tools](https://www.bing.com/webmasters/), añade y verifica el sitio o impórtalo desde Google Search Console. Comprueba el protocolo y el subdominio. Para seguir `https://www.example.org/articulo`, elige una propiedad compatible con `https://www.example.org/`.
-3. Abre **Configuración → Acceso a API → Clave API** en Bing. Usa la [clave de tu cuenta](https://learn.microsoft.com/en-us/bingwebmaster/getting-access) y guárdala en **Configuración → Microsoft Bing** de Indexa. La clave cubre los sitios verificados de la cuenta. Indexa la valida y la cifra en el servidor con una clave separada de Google. La aplicación solo realiza consultas de lectura.
-4. Elige una propiedad verificada y pulsa **Vincular propiedad**. La lista muestra primero las disponibles que abarcan más URLs. Cada propiedad de Google admite un vínculo activo de Bing y viceversa. Las siguientes importaciones incorporan las URLs compatibles automáticamente. Quitar una URL elimina su historial de ambos motores en el monitor.
+2. En [Bing Webmaster Tools](https://www.bing.com/webmasters/), añade y verifica el sitio o impórtalo desde Google Search Console. Abre **Settings → API access → API Key** y copia la [clave de tu cuenta](https://learn.microsoft.com/en-us/bingwebmaster/getting-access). La aplicación solo realiza consultas de lectura.
+3. Define `BING_WEBMASTER_API_KEY` en `.env.local` y reinicia el servidor local y el monitor. Si usas Vercel, configura la misma variable privada en el entorno correspondiente y aplícala en el siguiente despliegue. Indexa obtiene la clave de ese entorno y nunca la envía al navegador ni la guarda en PostgreSQL.
+4. En **Configuración → Microsoft Bing**, elige una propiedad verificada y pulsa **Vincular propiedad**. Indexa ordena las disponibles según las URLs que abarcan y prioriza coincidencias exactas si hay empate. Una propiedad raíz como `https://example.org/` incluye también `https://www.example.org/`. Se mantienen separados los demás subdominios, protocolos, puertos y rutas. Cada propiedad de Google admite un vínculo activo de Bing y viceversa. Las nuevas importaciones incluyen automáticamente las URLs compatibles. Quitar una URL elimina su historial de ambos motores en el monitor.
 5. En **Resumen**, pulsa **Revisar en Bing**. Se priorizan las pendientes. La revisión del sitio también actualiza sus informes. Desde el detalle puedes consultar el rastreo de una sola página sin volver a descargar las estadísticas.
 
 ### Interpretar los resultados de Bing
@@ -45,7 +46,7 @@ La importación es puntual. **Revisar al añadir** intenta inspeccionar hasta 50
 - El [total en el índice](https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi.getcrawlstats?view=bing-webmaster-dotnet) abarca la propiedad de Bing completa. Puede ser mayor que el conjunto de URLs del monitor.
 - [GetUrlInfo](https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi.geturlinfo?view=bing-webmaster-dotnet) aporta datos de descubrimiento, rastreo y HTTP. Ni el rastreo ni una respuesta HTTP 200 confirman que la página esté indexada. Para comprobarlo, usa la inspección de URL en Bing Webmaster Tools. La cobertura y los cambios de estado del panel corresponden a Google.
 - **Posición en Bing** ordena las URLs de menor a mayor posición media en impresiones y deja las que carecen de posición al final. El detalle incluye clics, impresiones y la fecha del último registro disponible por URL. [GetPageStats](https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi.getpagestats?view=bing-webmaster-dotnet) se actualiza semanalmente. La ausencia de datos no indica una exclusión.
-- **Desvincular propiedad** pausa Bing para ese sitio. **Desconectar Bing** elimina la clave guardada y desvincula todos los sitios. El historial permanece disponible al volver a vincular la misma propiedad. Para revocar la clave en Microsoft, usa la sección de acceso a API de Bing y ten en cuenta que otras aplicaciones pueden depender de ella.
+- **Desvincular propiedad** pausa Bing para ese sitio. El historial permanece disponible al volver a vincular la misma propiedad. Para pausar Bing en toda la instalación, retira la variable de entorno y reinicia los procesos. Se conservan los vínculos y el historial. Para revocar la clave en Microsoft, usa la sección de acceso a API de Bing y ten en cuenta que otras aplicaciones pueden depender de ella.
 
 ## Seguimiento y límites
 
@@ -53,14 +54,14 @@ La importación es puntual. **Revisar al añadir** intenta inspeccionar hasta 50
 - La cobertura compara las URLs indexadas con todas las monitoreadas. Pulsa un motivo de exclusión para filtrar las páginas afectadas. El panel distingue URLs pendientes, respuestas sin veredicto y errores de consulta. Un fallo de red conserva el último resultado válido. **Cambios** recoge las 100 últimas transiciones confirmadas entre indexada y sin indexar. La gráfica de evolución aparece cuando hay datos de al menos dos días.
 - [Vercel Cron](https://vercel.com/docs/cron-jobs/manage-cron-jobs) llama a `/api/cron` en producción cada día a las 12 UTC (07:00 de Ecuador continental). En local, `pnpm monitor` comprueba cada hora qué URLs siguen pendientes del día mientras el proceso esté activo. Para una sola pasada usa `pnpm monitor --once`.
 - En Google, el monitor limita los intentos por propiedad a 600 por minuto y 2 000 en 24 horas. Cada ejecución dispone de hasta cuatro minutos. Se priorizan las páginas pendientes y las más antiguas. En sitios grandes completar una ronda puede llevar varios días. Otras aplicaciones pueden consumir parte de la [cuota de Google](https://developers.google.com/webmaster-tools/limits).
-- En Bing, Indexa reserva hasta 60 inspecciones por minuto y 1 000 en 24 horas por propiedad. Son límites locales. El proveedor puede aplicar otros. Si rechaza la clave o limita la cuenta, se detiene la ronda de Bing. La revisión automática intenta descargar los informes de cada propiedad una vez por día de Ecuador continental. La pausa de un sitio se aplica a ambos motores.
-- **Cerrar sesión** conserva el monitoreo. **Desconectar Google** elimina el token guardado, conserva el historial y pausa las revisiones de ambos motores hasta recuperar el acceso al panel. Para borrar también la clave de Bing, desconecta Bing primero. Para revocar el permiso en Google usa [Conexiones de la cuenta](https://myaccount.google.com/connections). Las aplicaciones externas [en fase de pruebas](https://developers.google.com/identity/protocols/oauth2#expiration) pueden necesitar una nueva autorización a los siete días.
+- En Bing, Indexa limita a 10 las inspecciones por minuto compartidas por la cuenta y a 1 000 las de cada propiedad en 24 horas. Consulta hasta dos URLs en paralelo y espera a que se libere cuota dentro del tiempo disponible. Son límites locales. El proveedor puede aplicar otros. Si rechaza la clave o limita la cuenta, se detiene la ronda de Bing. La revisión automática intenta descargar los informes de cada propiedad una vez por día de Ecuador continental. La pausa de un sitio se aplica a ambos motores.
+- **Cerrar sesión** conserva el monitoreo. **Desconectar Google** elimina el token guardado, conserva el historial y pausa las revisiones de ambos motores hasta recuperar el acceso al panel. Para revocar el permiso en Google usa [Conexiones de la cuenta](https://myaccount.google.com/connections). Las aplicaciones externas [en fase de pruebas](https://developers.google.com/identity/protocols/oauth2#expiration) pueden necesitar una nueva autorización a los siete días.
 
 ## Integrar otro motor
 
 El panel, el cron y el monitor local usan la [cola de revisión](server/monitor.ts). Cada [adaptador](server/engine.ts) identifica su motor, define los límites e interpreta los resultados y errores. [Google](server/google.ts) aporta los veredictos definitivos y mantiene el inventario de URLs. [Bing](server/bing.ts) guarda el rastreo con estado común `unknown` y conserva los detalles específicos de su API.
 
-Las tablas `engine_*` separan las credenciales, los vínculos, los resultados, el historial y los intentos de los motores adicionales. Se relacionan con las páginas originales mediante claves foráneas. Para incorporar otro proveedor, define su alcance y su adaptador, registra su almacenamiento en la cola e intégralo en la [revisión programada](server/scheduled.ts). Comprueba con pruebas aisladas que los fallos de un motor preservan los resultados de los demás.
+Las tablas `engine_*` separan los vínculos, los resultados, el historial y los intentos de los motores adicionales. Se relacionan con las páginas originales mediante claves foráneas. Para incorporar otro proveedor, define su alcance y su adaptador, registra su almacenamiento en la cola e intégralo en la [revisión programada](server/scheduled.ts). Comprueba con pruebas aisladas que los fallos de un motor preservan los resultados de los demás.
 
 ## Verificación
 

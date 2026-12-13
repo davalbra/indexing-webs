@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto"
 import { googleLimits, type Inspection, type SearchPage } from "../shared/model.ts"
+import type { Metrics, SearchPeriod } from "../shared/performance.ts"
 import type { InspectionEngine } from "./engine.ts"
 import { normalize } from "./urls.ts"
 
@@ -24,6 +25,14 @@ export class GoogleError extends Error {
 
 type Client = { clientId: string; clientSecret: string; refreshToken?: string }
 type Context = { state: string; verifier: string; redirectUri: string }
+type AnalyticsOptions = {
+  scope?: "generativeAi"
+  dimension?: "date" | "query" | "page"
+  rowLimit?: number
+  dataState?: "all" | "final"
+  page?: string
+}
+export type AnalyticsRow = Metrics & { key: string }
 
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -274,6 +283,79 @@ export class GoogleConsole {
       if (url?.startsWith("https://") && !new URL(url).port) urls.add(url)
     }
     return [...urls]
+  }
+
+  async analytics(
+    property: string,
+    { startDate, endDate }: SearchPeriod,
+    { scope, dimension, rowLimit = 1000, dataState = "final", page }: AnalyticsOptions = {},
+    signal?: AbortSignal,
+  ): Promise<{ rows: AnalyticsRow[]; firstIncompleteDate?: string }> {
+    if (!validDate(startDate) || !validDate(endDate) || startDate > endDate)
+      throw new GoogleError("invalid", "Revisa las fechas de la consulta de Search Console.")
+    if (page !== undefined && !normalize(page, property))
+      throw new GoogleError("invalid", "Revisa la propiedad de Search Console y la URL.")
+    if (!Number.isInteger(rowLimit) || rowLimit < 1 || rowLimit > 25000 || (scope && dimension === "query"))
+      throw new GoogleError("invalid", "Revisa las opciones del informe de Search Console.")
+    const { rows = [], metadata } = await this.#api(
+      propertyEndpoint(property) + "/searchAnalytics/query",
+      JSON.stringify({
+        startDate,
+        endDate,
+        type: "web",
+        scope,
+        dimensions: dimension ? [dimension] : [],
+        dimensionFilterGroups: page
+          ? [{ filters: [{ dimension: "page", operator: "equals", expression: page }] }]
+          : undefined,
+        dataState,
+        rowLimit: dimension ? rowLimit : 1,
+      }),
+      signal,
+    )
+    if (!Array.isArray(rows)) throw temporaryError()
+    // El informe de IA no incluye posición. Si Google ignora el alcance, no atribuyamos
+    // a la IA los resultados generales de la búsqueda web.
+    if (scope === "generativeAi" && rows.some((row) => object(row) && typeof row.position === "number"))
+      throw new GoogleError("temporary", "Google no devolvió un informe específico de IA.")
+    const firstIncompleteDate = object(metadata)
+      ? (metadata.firstIncompleteDate ?? metadata.first_incomplete_date)
+      : undefined
+    if (
+      firstIncompleteDate !== undefined &&
+      (typeof firstIncompleteDate !== "string" ||
+        !validDate(firstIncompleteDate) ||
+        firstIncompleteDate < startDate ||
+        firstIncompleteDate > endDate)
+    )
+      throw temporaryError()
+
+    const result = new Map<string, AnalyticsRow>()
+    for (const row of rows) {
+      if (!object(row)) continue
+      const key = dimension ? (Array.isArray(row.keys) ? row.keys[0] : null) : ""
+      if (typeof key !== "string" || result.has(key)) continue
+      if (dimension === "page" && !normalize(key, property)) continue
+      if (dimension === "date" && (!validDate(key) || key < startDate || key > endDate)) continue
+      if (dimension === "query" && (!key.trim() || key.length > 4096)) continue
+      const { clicks, impressions, position } = row
+      if (typeof impressions !== "number" || !Number.isSafeInteger(impressions) || impressions <= 0) continue
+      if (typeof clicks !== "number" || !Number.isSafeInteger(clicks) || clicks < 0) continue
+      const ctr = row.ctr ?? clicks / impressions
+      if (typeof ctr !== "number" || !Number.isFinite(ctr) || ctr < 0 || ctr > 1) continue
+      result.set(key, {
+        key,
+        clicks,
+        impressions,
+        ctr,
+        position:
+          !scope && typeof position === "number" && Number.isFinite(position) && position >= 1
+            ? position
+            : null,
+      })
+      if (!dimension || result.size >= rowLimit) break
+    }
+    return { rows: [...result.values()], firstIncompleteDate }
   }
 
   async topPages(

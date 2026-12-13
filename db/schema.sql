@@ -139,3 +139,14 @@ CREATE INDEX IF NOT EXISTS inspections_losses ON inspections(page_id, checked_at
   INCLUDE (alert_read_at) WHERE previous='indexed' AND status='excluded';
 CREATE INDEX IF NOT EXISTS engine_inspections_losses ON engine_inspections(page_id, checked_at DESC, id DESC)
   INCLUDE (alert_read_at) WHERE previous='indexed' AND status='excluded';
+
+
+-- Accesos declarados por el servidor del sitio. Cada minuto cuenta una sola vez.
+CREATE TABLE IF NOT EXISTS crawl_events (
+  page_id integer NOT NULL REFERENCES pages ON DELETE CASCADE,
+  bot text NOT NULL,
+  minute timestamptz NOT NULL,
+  PRIMARY KEY (page_id, bot, minute)
+);
+CREATE INDEX IF NOT EXISTS crawl_events_minute ON crawl_events(minute);
+CREATE INDEX IF NOT EXISTS pages_crawl_url ON pages(url);

@@ -109,3 +109,33 @@ CREATE TABLE IF NOT EXISTS engine_usage_log (
   attempted_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS engine_usage_window ON engine_usage_log(site_id, attempted_at);
+
+-- La descarga usa su propia reserva. No retiene el bloqueo de las inspecciones.
+CREATE TABLE IF NOT EXISTS sitemap_sync (
+  site_id integer PRIMARY KEY REFERENCES sites ON DELETE CASCADE,
+  url text NOT NULL,
+  enabled boolean NOT NULL DEFAULT false,
+  attempted_at timestamptz NOT NULL DEFAULT now(),
+  synced_at timestamptz,
+  last_error text,
+  found integer NOT NULL DEFAULT 0,
+  added integer NOT NULL DEFAULT 0,
+  rejected integer NOT NULL DEFAULT 0,
+  lock_id uuid,
+  lock_until timestamptz
+);
+
+-- Las URLs vistas se conservan aunque dejen de aparecer o se quiten del monitor.
+CREATE TABLE IF NOT EXISTS sitemap_seen (
+  site_id integer NOT NULL REFERENCES sites ON DELETE CASCADE,
+  url text NOT NULL,
+  PRIMARY KEY (site_id, url)
+);
+
+-- Cada salida del índice conserva su propia marca de lectura.
+ALTER TABLE inspections ADD COLUMN IF NOT EXISTS alert_read_at timestamptz;
+ALTER TABLE engine_inspections ADD COLUMN IF NOT EXISTS alert_read_at timestamptz;
+CREATE INDEX IF NOT EXISTS inspections_losses ON inspections(page_id, checked_at DESC, id DESC)
+  INCLUDE (alert_read_at) WHERE previous='indexed' AND status='excluded';
+CREATE INDEX IF NOT EXISTS engine_inspections_losses ON engine_inspections(page_id, checked_at DESC, id DESC)
+  INCLUDE (alert_read_at) WHERE previous='indexed' AND status='excluded';

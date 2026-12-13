@@ -543,7 +543,7 @@ test("sin clave de Brave ofrece la búsqueda pública y configuración privada",
   await page.route("**/api/summary", async (route) => {
     const response = await route.fetch()
     const data = await response.json()
-    await route.fulfill({ response, json: { ...data, braveConfigured: false } })
+    await route.fulfill({ response, json: { ...data, brave: { state: "missing", expiresAt: null } } })
   })
   await openProperty(page, baseURL!)
   await page.getByRole("checkbox", { name: /Revisar al añadir/ }).uncheck()
@@ -630,4 +630,44 @@ test("IndexNow crea la referencia, notifica un cambio por cron y permite pausar 
   ])
   expect((await db.query("SELECT 1 FROM engine_pages")).rowCount).toBe(0)
   expect(await page.content()).not.toContain("test-indexnow-proof")
+})
+
+test("Brave cierra las consultas al vencer el plazo aunque el panel siga abierto", async ({
+  page,
+  baseURL,
+}) => {
+  const expiresAt = "2030-04-15T18:09:00.000Z"
+  let calls = 0
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname === "/api/brave-check") calls++
+  })
+  await page.route("**/api/summary", async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    expect(data.brave).toEqual({ state: "active", expiresAt: null })
+    expect(data.braveConfigured).toBe(true)
+    await route.fulfill({ response, json: { ...data, brave: { state: "active", expiresAt } } })
+  })
+  await page.clock.install({ time: new Date("2030-04-15T18:08:00.000Z") })
+  await openProperty(page, baseURL!)
+  await page.getByRole("checkbox", { name: /Revisar al añadir/ }).uncheck()
+  await page.getByRole("button", { name: "Añadir al monitor (1)" }).click()
+  const region = page.getByRole("region", { name: "Brave Search" })
+  await expect(region.getByRole("textbox")).toBeVisible()
+  await expect(region).toContainText("Consultas de Indexa hasta el")
+  await expect(region).toContainText("13:09")
+  await expect(region.locator("time")).toHaveAttribute("datetime", expiresAt)
+  await region.getByRole("textbox").fill("una consulta sin enviar")
+  await page.clock.fastForward(61_000)
+  await expect(region).toContainText("Las consultas de Indexa terminaron")
+  await expect(region.getByRole("textbox")).toHaveCount(0)
+  await expect(region.getByRole("link", { name: "Buscar en Brave" })).toBeVisible()
+  await region.getByRole("button", { name: "Configurar Brave" }).click()
+  const settings = page.locator("#brave-settings")
+  await expect(settings).toContainText("Periodo finalizado")
+  await expect(settings.getByRole("link", { name: "Límites de Brave" })).toHaveAttribute(
+    "href",
+    "https://api-dashboard.search.brave.com/app/subscriptions/usage-limits",
+  )
+  expect(calls).toBe(0)
 })

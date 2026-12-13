@@ -3,7 +3,9 @@ import { attachDatabasePool } from "@vercel/functions"
 import { GoogleConsole, googleEngine, GoogleError } from "./google.ts"
 import { InputError, seal, settings, unseal } from "./security.ts"
 import { bingSummary } from "./bing-store.ts"
+import { braveConfigured } from "./brave.ts"
 import { syncEnginePages } from "./engine-store.ts"
+import { indexNowSummary } from "./indexnow-monitor.ts"
 import { yandexSummary } from "./yandex-store.ts"
 import { snapshot } from "./snapshot.ts"
 import { collect } from "./urls.ts"
@@ -73,12 +75,13 @@ export async function siteById(db: Pool, id: number) {
 export async function summary(db: Pool, id?: number): Promise<Summary> {
   const { rows: sites } = await db.query<Site>(`SELECT ${siteFields} FROM sites ORDER BY id`)
   const site = sites.find((s) => s.id === id) ?? sites[0] ?? null
-  const base = { sites, site }
+  const base = { sites, site, braveConfigured: braveConfigured() }
   if (!site)
     return {
       ...base,
       bing: await bingSummary(db),
       yandex: await yandexSummary(db),
+      indexNow: await indexNowSummary(db),
       counts: { indexed: 0, excluded: 0, unknown: 0, pending: 0 },
       exclusions: [],
       errors: 0,
@@ -88,7 +91,7 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
       used: 0,
     }
   const args = [site.id]
-  const [counts, history, changes, last, bing, yandex] = await Promise.all([
+  const [counts, history, changes, last, bing, yandex, indexNow] = await Promise.all([
     db.query<{ status: keyof Counts; count: number; errors: number; coverage: string | null }>(
       `SELECT status, count(*)::int AS count, count(last_error)::int AS errors,
         CASE WHEN status='excluded' THEN ${reason} END AS coverage
@@ -113,6 +116,7 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
     ),
     bingSummary(db, site.id),
     yandexSummary(db, site.id),
+    indexNowSummary(db, site),
   ])
   const current: Counts = { indexed: 0, excluded: 0, unknown: 0, pending: 0 }
   const exclusions: Summary["exclusions"] = []
@@ -126,6 +130,7 @@ export async function summary(db: Pool, id?: number): Promise<Summary> {
     ...base,
     bing,
     yandex,
+    indexNow,
     counts: current,
     exclusions,
     errors,
@@ -181,7 +186,7 @@ async function editPages<T>(db: Pool, siteId: number, edit: (client: PoolClient)
     await client.query("BEGIN")
     const site = await client.query(
       `SELECT lock_until > now() OR EXISTS (
-        SELECT 1 FROM engine_sites WHERE site_id=$1 AND lock_until > now()
+        SELECT 1 FROM engine_sites WHERE site_id=$1 AND engine<>'indexnow' AND lock_until > now()
       ) AS busy FROM sites WHERE id=$1 FOR UPDATE`,
       [siteId],
     )

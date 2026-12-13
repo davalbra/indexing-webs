@@ -112,6 +112,8 @@ export type Summary = {
   site: Site | null
   bing: { configured: boolean; site: BingSite | null }
   yandex: { configured: boolean; site: YandexSite | null }
+  indexNow: IndexNowStatus
+  braveConfigured: boolean
   counts: Counts
   exclusions: { coverage: string; count: number }[]
   errors: number

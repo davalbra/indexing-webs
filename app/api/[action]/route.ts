@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server"
 import { InputError, seal, settings } from "@/server/security"
 import { GoogleConsole, GoogleError } from "@/server/google"
 import { BingError } from "@/server/bing"
-import { bingProperties, connectBing, disconnectBing, linkBing, unlinkBing } from "@/server/bing-store"
+import { bingProperties, linkBing, unlinkBing } from "@/server/bing-store"
 import { runBingChecks } from "@/server/bing-monitor"
 import { cookieOptions, oauthName, session, sessionName } from "@/server/session"
 import {
@@ -85,7 +85,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       return json({ done: true })
     }
     if (action === "summary") return json(await summary(db, data.siteId ? number(data.siteId) : undefined))
-    if (action === "bing-disconnect") return json(await disconnectBing(db))
     if (action === "properties" || action === "add-site") {
       const properties = await (await connection(db)).listSites()
       if (action === "properties") return json({ properties })
@@ -121,7 +120,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
     if (action === "history") return json(await history(db, id, number(data.pageId)))
     const site = await siteById(db, id)
-    if (action === "bing-connect") return json(await connectBing(db, site, data.apiKey, request.signal))
     if (action === "bing-properties") return json(await bingProperties(db, site, request.signal))
     if (action === "bing-link") return json(await linkBing(db, site, data.property, request.signal))
     if (action === "bing-unlink") return json(await unlinkBing(db, site))

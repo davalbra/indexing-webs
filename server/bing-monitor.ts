@@ -1,6 +1,6 @@
 import type { Pool } from "pg"
 import type { BingPerformance, Report } from "../shared/model.ts"
-import { bingConnection } from "./bing-store.ts"
+import { bingConfigured, bingConnection } from "./bing-store.ts"
 import { bingEngine, BingError, type BingWebmaster } from "./bing.ts"
 import { runChecks } from "./monitor.ts"
 import { InputError } from "./security.ts"
@@ -102,11 +102,12 @@ type BingOptions =
 
 export async function runBingChecks(db: Pool, options: BingOptions) {
   const deadline = Date.now() + 235_000
-  const api = await bingConnection(db)
-  if (!api) {
-    if (options.automatic) return null
-    throw new InputError("Conecta Bing en Configuración.")
+  if (options.automatic) {
+    if (!bingConfigured()) return null
+    const linked = await db.query("SELECT 1 FROM engine_sites WHERE engine='bing' AND linked LIMIT 1")
+    if (!linked.rowCount) return null
   }
+  const api = bingConnection()
   let siteId: number | undefined
   let urlId: number | undefined
   if (!options.automatic) {

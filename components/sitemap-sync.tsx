@@ -136,7 +136,7 @@ export function SitemapSyncSettings({ site, busy, perform, refresh }: Props) {
         )}
         {paused && <p>Reanuda la revisión automática de la propiedad para volver a sincronizar a diario.</p>}
         {status?.syncedAt && (
-          <div role="status" className="grid gap-1 tabular-nums">
+          <div role="status" aria-label="Resultado de la sincronización" className="grid gap-1 tabular-nums">
             <p>Última sincronización · {date(status.syncedAt)}</p>
             <p className="text-muted-foreground">
               URLs encontradas · {num(status.found)} · Añadidas · {num(status.added)} · Rechazadas ·{" "}

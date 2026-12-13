@@ -289,6 +289,7 @@ test("el cron sincroniza el sitemap antes de inspeccionar y respeta la desactiva
 }) => {
   const button = (name: string) => page.getByRole("button", { name, exact: true })
   const settings = page.locator("#sitemap-settings")
+  const outcome = settings.getByRole("status", { name: "Resultado de la sincronización" })
   const url = "https://example.org/diario.xml?lote=" + randomUUID()
   const newDay = () => db.query("UPDATE sitemap_sync SET attempted_at=now()-interval '1 day'")
   const cron = async () => {
@@ -305,7 +306,7 @@ test("el cron sincroniza el sitemap antes de inspeccionar y respeta la desactiva
   await button("Configuración").click()
   await settings.getByLabel("URL del sitemap").fill(url)
   await button("Activar y sincronizar").click()
-  await expect(settings.getByRole("status")).toContainText("URLs encontradas · 2 · Añadidas · 1")
+  await expect(outcome).toContainText("URLs encontradas · 2 · Añadidas · 1")
   await expect(button("Sincronizar ahora")).toBeEnabled()
   await newDay()
   expect(await cron()).toMatchObject({
@@ -319,10 +320,10 @@ test("el cron sincroniza el sitemap antes de inspeccionar y respeta la desactiva
   await expect(page.getByRole("row").filter({ hasText: "/nueva" })).toContainText("Indexada")
   await page.setViewportSize(mobile)
   await button("Configuración").click()
-  await expect(settings.getByRole("status")).toContainText("URLs encontradas · 3 · Añadidas · 1")
+  await expect(outcome).toContainText("URLs encontradas · 3 · Añadidas · 1")
   await checkWidth(page)
   await button("Sincronizar ahora").click()
-  await expect(settings.getByRole("status")).toContainText("URLs encontradas · 3 · Añadidas · 0")
+  await expect(outcome).toContainText("URLs encontradas · 3 · Añadidas · 0")
   await button("Desactivar sincronización").click()
   await expect(button("Activar y sincronizar")).toBeEnabled()
   await expect(settings.getByLabel("URL del sitemap")).toHaveValue(url)

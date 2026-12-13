@@ -5,6 +5,9 @@ import { GoogleConsole, GoogleError } from "@/server/google"
 import { BingError } from "@/server/bing"
 import { bingProperties, linkBing, unlinkBing } from "@/server/bing-store"
 import { runBingChecks } from "@/server/bing-monitor"
+import { YandexError } from "@/server/yandex"
+import { linkYandex, unlinkYandex, yandexProperties } from "@/server/yandex-store"
+import { runYandexChecks } from "@/server/yandex-monitor"
 import { cookieOptions, oauthName, session, sessionName } from "@/server/session"
 import {
   connection,
@@ -102,6 +105,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         typeof data.search !== "string" ||
         data.search.length > 2048 ||
         (data.order !== undefined && data.order !== "position") ||
+        (data.yandexStatus !== undefined &&
+          (typeof data.yandexStatus !== "string" ||
+            !["indexed", "excluded", "pending", "unknown", "outside"].includes(data.yandexStatus))) ||
         (data.coverage !== undefined && (typeof data.coverage !== "string" || data.coverage.length > 2048)) ||
         typeof data.status !== "string" ||
         !["all", "indexed", "excluded", "pending", "unknown", "unconfirmed", "errors"].includes(data.status)
@@ -111,6 +117,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         await listPages(db, id, {
           search: data.search,
           order: data.order,
+          yandexStatus: data.yandexStatus as PageQuery["yandexStatus"],
           coverage: data.coverage,
           status: data.status as PageQuery["status"],
           offset: number(data.offset, 0),
@@ -120,6 +127,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
     if (action === "history") return json(await history(db, id, number(data.pageId)))
     const site = await siteById(db, id)
+    if (action === "yandex-properties") return json(await yandexProperties(db, site, request.signal))
+    if (action === "yandex-link") return json(await linkYandex(db, site, data.property, request.signal))
+    if (action === "yandex-unlink") return json(await unlinkYandex(db, site))
+    if (action === "yandex-inspect") return json(await runYandexChecks(db, { siteId: id }))
     if (action === "bing-properties") return json(await bingProperties(db, site, request.signal))
     if (action === "bing-link") return json(await linkBing(db, site, data.property, request.signal))
     if (action === "bing-unlink") return json(await unlinkBing(db, site))
@@ -164,7 +175,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       error instanceof InputError ||
       error instanceof SitemapError ||
       error instanceof GoogleError ||
-      error instanceof BingError
+      error instanceof BingError ||
+      error instanceof YandexError
     )
       return json({ error: error.message }, 400)
     if (error instanceof SyntaxError) return json({ error: "Los datos enviados no son válidos." }, 400)

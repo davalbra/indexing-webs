@@ -154,7 +154,9 @@ export function Dashboard({
   initialPages?: PageList
   today: string
 }) {
-  const [data, setData] = useState(initial)
+  // Abrir el selector no invalida la tabla de URLs de la propiedad actual.
+  const [{ data, sites }, setPanel] = useState({ data: initial, sites: initial.sites })
+  const [siteList, setSiteList] = useState<"idle" | "loading" | "error">("idle")
   const [tab, setTab] = useState<Tab>("overview")
   const [modal, setModal] = useState<Modal>(null)
   const [filter, setFilter] = useState<PageQuery["status"]>("all")
@@ -184,6 +186,21 @@ export function Dashboard({
     }
   }, [])
 
+  useEffect(() => {
+    if (siteList !== "loading") return
+    const controller = new AbortController()
+    post<Pick<Summary, "sites">>("sites", {}, controller.signal)
+      .then(({ sites }) => {
+        if (controller.signal.aborted) return
+        setPanel((current) => ({ ...current, sites }))
+        setSiteList("idle")
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setSiteList("error")
+      })
+    return () => controller.abort()
+  }, [siteList])
+
   function show(next: Tab, status: PageQuery["status"] = "all", reason?: string) {
     setTab(next)
     setFilter(status)
@@ -197,7 +214,7 @@ export function Dashboard({
   }
   async function refresh(id = site?.id) {
     const next = await post<Summary>("summary", { siteId: id })
-    setData(next)
+    setPanel({ data: next, sites: next.sites })
     setProblem("")
     if (next.site && next.site.id !== site?.id) {
       const location = new URL(window.location.href)
@@ -222,8 +239,7 @@ export function Dashboard({
     setAction("select")
     try {
       const selected =
-        data.sites.find((s) => s.property === property) ??
-        (await post<{ id: number }>("add-site", { property }))
+        sites.find((s) => s.property === property) ?? (await post<{ id: number }>("add-site", { property }))
       await refresh(selected.id)
       setModal(null)
       show("overview")
@@ -231,7 +247,7 @@ export function Dashboard({
       setAction(null)
     }
   }
-  const propertyProps = { sites: data.sites, select, connect, disabled: busy }
+  const propertyProps = { sites, select, connect, disabled: busy }
 
   async function runInspection(
     pageId?: number,
@@ -245,7 +261,7 @@ export function Dashboard({
     async function progress() {
       try {
         const update = await post<Summary>("summary", { siteId: site?.id }, controller.signal)
-        if (!controller.signal.aborted) setData(update)
+        if (!controller.signal.aborted) setPanel({ data: update, sites: update.sites })
       } catch {
         // La actualización final informa cualquier problema de conexión.
       }
@@ -390,7 +406,7 @@ export function Dashboard({
           </button>
           <div className="h-6 w-px bg-border max-sm:hidden" />
           {site && (
-            <DropdownMenu>
+            <DropdownMenu onOpenChange={(open) => setSiteList(open ? "loading" : "idle")}>
               <DropdownMenuTrigger asChild>
                 <Button
                   variant="ghost"
@@ -400,11 +416,20 @@ export function Dashboard({
                 >
                   <Globe2 className="text-muted-foreground max-sm:hidden" />
                   <span className="max-w-40 truncate">{siteName(site.property)}</span>
-                  <ChevronDown className="text-muted-foreground" />
+                  {siteList === "loading" ? (
+                    <Spinner aria-label="Actualizando propiedades" />
+                  ) : (
+                    <ChevronDown className="text-muted-foreground" />
+                  )}
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent className="w-72">
-                {data.sites.map((s) => (
+                {siteList === "error" && (
+                  <p role="alert" className="px-2 py-1.5 text-xs text-muted-foreground">
+                    Se muestra la última lista disponible. Vuelve a abrir el menú para actualizarla.
+                  </p>
+                )}
+                {sites.map((s) => (
                   <DropdownMenuItem
                     key={s.id}
                     onSelect={() => {
